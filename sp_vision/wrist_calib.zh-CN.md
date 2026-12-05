@@ -1,10 +1,54 @@
-# 右腕相机标定
+# 腕部相机标定（左/右）
 
 [English](wrist_calib.md)
 
 按 [README](../README.zh-CN.md) 跑一次 `scripts/install.sh` 后（正是该步骤生成 `.venv/bin/python`），先在仓库根目录执行 `source .venv/bin/activate`，再执行 `cd sp_vision` 运行以下脚本示例；下文命令中的 `python` 即该环境解释器。配置中的相对路径以 JSON 所在目录为基准，数据及结果路径以当前工作目录为基准。命令只读取传感器或执行离线求解，不驱动机器人。
 
-这是右手腕彩色相机的独立只读流程。从本目录运行命令，图像和结果保存于 `data/wrist_camera_session/`；该目录不会进入 Git。模型文件随本目录提供，离线标定不再依赖外部仓库。程序不驱动机器人。
+这是适用于左腕或右腕彩色相机的独立只读流程。从本目录运行命令。右腕示例使用 `configs/wrist_config.json` 和 `data/wrist_camera_session/`；左臂和左腕相机请使用下面的左腕快速开始。采集数据不会进入 Git。模型文件随本目录提供，离线标定不再依赖外部仓库。程序不驱动机器人。
+
+## 左腕快速开始
+
+从仓库根目录进入 `sp_vision/`。仅在缺少左腕本地配置时创建；已有本地配置中的主机、SSH 密钥和实测棋盘尺寸会保留：
+
+```bash
+cd sp_vision
+cp -n configs/wrist_left_config.example.json configs/wrist_left_config.json
+```
+
+检查该文件中的 `capture.host`、`capture.ssh_identity_file`、ROS 环境/域编号及棋盘尺寸。左腕示例为 **7×10 个内角点、方格边长 0.015 m**；请实测实体棋盘，必要时修改 `board.square_m`。下方右腕示例提到的 0.021 m 是另一个示例，不是强制尺寸。桌面作业须遵守[固定 0.45 m 桌面/基座约束](../TABLETOP_FRAME_CONTRACT.zh-CN.md)。
+
+| 设置 | 左腕 | 右腕 |
+| --- | --- | --- |
+| 本地配置 | `configs/wrist_left_config.json` | `configs/wrist_config.json` |
+| `robot.mount_link` | `wrist_roll_L_Link` | `wrist_roll_R_Link` |
+| `robot.camera_frame` | `left_wrist_camera_color_optical_frame` | `right_wrist_camera_color_optical_frame` |
+| `capture.color_topic` | `/camera/left/color/image_resized/compressed` | `/camera/right/color/image_resized/compressed` |
+| ROS 图像 `frame_id` | `left_color_optical_frame` | `right_color_optical_frame` |
+
+以下命令在同一个终端执行。新建会话目录可保留旧数据。`probe` 不要求棋盘，会保存图像及同步的带名称关节状态；其中可选的控制器交叉比较需要 `tron2_env`。`mapping_check` 不可用时，不能认定 ROS 与控制器的关节映射已通过。
+
+```bash
+WRIST_SESSION="data/left-wrist-$(date +%Y%m%d-%H%M%S)"
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  probe --output "$WRIST_SESSION/state-probe.json"
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  capture --session "$WRIST_SESSION" --count 40
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  intrinsics --session "$WRIST_SESSION" \
+  --output "$WRIST_SESSION/wrist_intrinsics.json"
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  extrinsics --session "$WRIST_SESSION" \
+  --intrinsics "$WRIST_SESSION/wrist_intrinsics.json" \
+  --output "$WRIST_SESSION/wrist_extrinsics.json"
+```
+
+采集时刚性固定完整棋盘，改变**左臂**的位置和朝向，至少绕两个不平行的轴转动，每次停稳后保存。`s` 保存，`r`/空格重新取图，`f` 将角点顺序旋转 180°，`q` 退出。仍然执行 100 ms 同步门限。内参通过后再求外参。左腕外参的 `kind` 为 `sp_vision_left_wrist_extrinsics`，`T_wrist_roll_camera` 将左相机坐标转换到 `wrist_roll_L_Link`；左右侧结果不可混用。
+
+本文后面的 TCP 和触点验证示例使用右臂。改为左臂验证时，使用 `configs/wrist_left_config.json`、本次左腕会话中的结果、独立的左侧验证/状态路径，并在 `pivot` 和 `validate` 中使用 `--side left`。省略 `--side` 时，两条命令默认使用相机所在侧。不显式指定会话时，左相机命令使用 `data/left_wrist_camera_session/`，右相机仍使用 `data/wrist_camera_session/`。内外参输入及输出默认跟随所选的 `--session`。
 
 ## 已发布的标定结果
 
@@ -12,7 +56,7 @@
 
 ## 坐标系与几何关系
 
-`configs/assembly.urdf` 中，相机支架固定在 `wrist_roll_R_Link`。它与 `wrist_pitch_R_Link` 之间还有可动的 `wrist_roll_R_Joint`：roll 的局部 X 轴与 pitch 的局部 Y 轴正交。因此应求解的常量是 **`T_wrist_roll_camera`**，即从 `right_wrist_camera_color_optical_frame` 到 `wrist_roll_R_Link` 的变换。URDF 中的数值只是名义安装参考，不是实测标定结果。对任一实测手臂状态：
+`configs/assembly.urdf` 中，每侧相机支架固定在对应的 roll 连杆：左腕为 `wrist_roll_L_Link`，右腕为 `wrist_roll_R_Link`。它与对应 pitch 连杆之间的可动 roll 关节，其局部 X 轴与 pitch 关节局部 Y 轴正交。因此应求解的常量是 **`T_wrist_roll_camera`**，即从所选腕部彩色光学坐标系到对应 roll 连杆的变换。URDF 中的数值只是名义安装参考，不是实测标定结果。对任一实测手臂状态：
 
 ```text
 T_base_camera(q) = T_base_wrist_roll(q) · T_wrist_roll_camera
@@ -21,7 +65,7 @@ T_wrist_pitch_camera(q_roll)
   = T_wrist_pitch_wrist_roll(q_roll) · T_wrist_roll_camera
 ```
 
-`T_base_wrist_roll` 需要右臂七个实测关节角；头部与左臂关节角不在这条 FK 链上。采集仍按名称保存双臂全部 14 个角，供审计及后续触点验证使用。
+`T_base_wrist_roll` 需要所选侧手臂的七个实测关节角；头部与另一侧手臂关节角不在这条 FK 链上。采集仍按名称保存双臂全部 14 个角，供审计及后续触点验证使用。除特别说明外，下文示例使用右腕。
 
 内参必须针对所选彩色话题实际输出的图像尺寸标定。缩放后的图像需要对应分辨率的内参，不能不经缩放处理就复用原始流的 `CameraInfo`。标定期间保持图像尺寸不变。
 

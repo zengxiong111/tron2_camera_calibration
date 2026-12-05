@@ -1,10 +1,54 @@
-# Right wrist camera calibration
+# Wrist camera calibration (left/right)
 
 [简体中文](wrist_calib.zh-CN.md)
 
 After running `scripts/install.sh` as described in the [README](../README.md) — that is the step that produces `.venv/bin/python` — run `source .venv/bin/activate` from the repository root, then `cd sp_vision` and run the script examples below; `python` in these commands is that environment's interpreter. Configuration paths resolve relative to their JSON file; data and results resolve relative to the current working directory. The commands read sensors or solve offline and do not move the robot.
 
-This is a separate, read-only workflow for the right wrist color camera. Run commands from this directory. Images and results go under `data/wrist_camera_session/`, which is ignored by Git. The bundled model assets keep offline calibration independent from the parent repository. The code never moves the robot.
+This is a separate, read-only workflow for either wrist color camera. Run commands from this directory. Right-wrist examples use `configs/wrist_config.json` and `data/wrist_camera_session/`; use the left-wrist quick start below for the left arm and camera. Captures are ignored by Git. The bundled model assets keep offline calibration independent from the parent repository. The code never moves the robot.
+
+## Left wrist quick start
+
+From the repository root, enter `sp_vision/`. Create the local left config only if it is missing; an existing local config keeps its host, SSH identity and measured board dimensions:
+
+```bash
+cd sp_vision
+cp -n configs/wrist_left_config.example.json configs/wrist_left_config.json
+```
+
+Check `capture.host`, `capture.ssh_identity_file`, ROS setup/domain, and board dimensions in that file. The left example has **7×10 inner corners with 0.015 m squares**; measure the physical board and update `board.square_m` if needed. The 0.021 m board mentioned in the right-wrist example below is a different example, not a required size. For tabletop work, apply the [fixed 0.45 m tabletop/base contract](../TABLETOP_FRAME_CONTRACT.md).
+
+| Setting | Left wrist | Right wrist |
+| --- | --- | --- |
+| Local config | `configs/wrist_left_config.json` | `configs/wrist_config.json` |
+| `robot.mount_link` | `wrist_roll_L_Link` | `wrist_roll_R_Link` |
+| `robot.camera_frame` | `left_wrist_camera_color_optical_frame` | `right_wrist_camera_color_optical_frame` |
+| `capture.color_topic` | `/camera/left/color/image_resized/compressed` | `/camera/right/color/image_resized/compressed` |
+| ROS image `frame_id` | `left_color_optical_frame` | `right_color_optical_frame` |
+
+Keep the following commands in one terminal. A new session preserves older data. `probe` saves an image and synchronized named joints without requiring a checkerboard; its optional controller comparison requires `tron2_env`. An unavailable `mapping_check` does not establish that the ROS-to-controller mapping has passed.
+
+```bash
+WRIST_SESSION="data/left-wrist-$(date +%Y%m%d-%H%M%S)"
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  probe --output "$WRIST_SESSION/state-probe.json"
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  capture --session "$WRIST_SESSION" --count 40
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  intrinsics --session "$WRIST_SESSION" \
+  --output "$WRIST_SESSION/wrist_intrinsics.json"
+
+../.venv/bin/python calibration_wrist.py --config configs/wrist_left_config.json \
+  extrinsics --session "$WRIST_SESSION" \
+  --intrinsics "$WRIST_SESSION/wrist_intrinsics.json" \
+  --output "$WRIST_SESSION/wrist_extrinsics.json"
+```
+
+For capture, rigidly fix the full checkerboard and vary the **left arm** position and orientation about at least two non-parallel axes. Let it settle before each save. Use `s` to save, `r`/Space to reacquire, `f` to reverse corner order by 180°, and `q` to quit. The 100 ms synchronization limit still applies. Require passing intrinsics before solving extrinsics. Left extrinsics have `kind: sp_vision_left_wrist_extrinsics` and `T_wrist_roll_camera` maps the left camera into `wrist_roll_L_Link`; results from opposite sides cannot be interchanged.
+
+The TCP and touch-validation examples later in this guide use the right arm. For a left-arm check, use `configs/wrist_left_config.json`, the files from this left session, separate left validation/state paths, and `--side left` for both `pivot` and `validate`. Both commands default to the camera side when `--side` is omitted. Without an explicit session, left-camera commands use `data/left_wrist_camera_session/`; right-camera defaults remain `data/wrist_camera_session/`. Intrinsic/extrinsic inputs and outputs default to the selected `--session`.
 
 ## Published calibration results
 
@@ -12,7 +56,7 @@ The latest local head (2026-09-23) and right wrist (2026-10-05) intrinsic/extrin
 
 ## Frames and geometry
 
-In `configs/assembly.urdf`, the camera bracket is fixed to `wrist_roll_R_Link`. `wrist_roll_R_Joint` is movable between that link and `wrist_pitch_R_Link`: its local X axis is orthogonal to the pitch joint's local Y axis. The constant to solve is therefore **`T_wrist_roll_camera`**, from `right_wrist_camera_color_optical_frame` into `wrist_roll_R_Link`. The URDF value is a nominal starting reference, not a measured calibration. At any measured arm state:
+In `configs/assembly.urdf`, each camera bracket is fixed to its corresponding roll link: `wrist_roll_L_Link` for the left wrist and `wrist_roll_R_Link` for the right. The roll joint between that link and its pitch link has a local X axis orthogonal to the pitch joint's local Y axis. The constant to solve is therefore **`T_wrist_roll_camera`**, from the selected wrist color optical frame into its roll link. The URDF value is a nominal starting reference, not a measured calibration. At any measured arm state:
 
 ```text
 T_base_camera(q) = T_base_wrist_roll(q) · T_wrist_roll_camera
@@ -21,7 +65,7 @@ T_wrist_pitch_camera(q_roll)
   = T_wrist_pitch_wrist_roll(q_roll) · T_wrist_roll_camera
 ```
 
-Seven measured right arm angles enter `T_base_wrist_roll`. Head angles and left arm angles are not part of that FK chain. The capture still saves all 14 arm angles, by name, for audit and for later touch validation.
+Seven measured angles of the selected arm enter `T_base_wrist_roll`. Head angles and the other arm's angles are not part of that FK chain. The capture still saves all 14 arm angles, by name, for audit and for later touch validation. The remaining examples use the right wrist unless stated otherwise.
 
 Calibrate intrinsics for the actual image size delivered by the selected color topic. A resized stream needs intrinsics fitted at that resolution; source-stream `CameraInfo` cannot be reused without accounting for the resize. Keep image size fixed throughout calibration.
 
