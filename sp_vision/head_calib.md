@@ -60,9 +60,10 @@ Verify that the intrinsics pass. Check `rms_px`, `rejected_views` and `radial_mo
 
 `T_pitch_camera` maps the color optical frame into `head_pitch_Link`. To use it in the base frame, compute `T_base_pitch` from the image-synchronized head joint angles and multiply it by `T_pitch_camera`.
 
-## 4. Validate with independent touch points
+## 4. Choose a validation method
 
-Keep the same terminal and board position, then follow the [independent touch validation guide](touch_validation.md). This example sets `touch_side=right`. You can choose the left arm before recording the TCP. Check the extrinsics result and the touch report separately.
+- With calibrated wrist results for the same robot, use [dual-camera visual validation](visual_validation.md) to check relative head-to-wrist geometry.
+- For physical point error, keep the same terminal and board position, then follow [independent touch validation](touch_validation.md). This example sets `touch_side=right`. You can choose the left arm before recording the TCP.
 
 ## Troubleshooting
 

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Capture and calibrate the TRON2 head, left-wrist and right-wrist color cameras, solve hand-eye extrinsics, and validate with independent touch points. Offline solving needs only the Python environment. Capture and state commands read sensor data.
+Capture and calibrate the TRON2 head, left-wrist and right-wrist color cameras, then solve hand-eye extrinsics. Choose dual-camera visual validation or independent touch validation after fitting. Capture and state commands read sensor data.
 
 ## Install
 
@@ -15,7 +15,7 @@ TRON2_PYTHON=python3 bash scripts/install.sh
 source .venv/bin/activate
 ```
 
-The installer creates `.venv`, installs dependencies, and checks all three CLI entrypoints. It checks an existing environment without rebuilding it. Override `TRON2_PYTHON` for another interpreter or `TRON2_PIP_INDEX_URL` for another package index. ROS and `tron2_env` require separate installation.
+The installer creates `.venv`, installs dependencies, and checks all four CLI entrypoints. It checks an existing environment without rebuilding it. Override `TRON2_PYTHON` for another interpreter or `TRON2_PIP_INDEX_URL` for another package index. ROS and `tron2_env` require separate installation.
 
 ## Operator guides
 
@@ -23,6 +23,7 @@ The installer creates `.venv`, installs dependencies, and checks all three CLI e
 |---|---|
 | [Head camera](sp_vision/head_calib.md) | Configure ROS 1 or WebSocket, capture head poses and fit parameters |
 | [Left and right wrist cameras](sp_vision/wrist_calib.md) | Select a side, check image and joint mapping, then capture and fit |
+| [Dual-camera visual validation](sp_vision/visual_validation.md) | Measure relative board-pose error, with an optional live projection overlay |
 | [Independent touch validation](sp_vision/touch_validation.md) | Calibrate the probe TCP, select corners, touch them in order and read the report |
 
 ## Configure
@@ -64,13 +65,14 @@ Wrist `probe` checks image and joint-state synchronization without a checkerboar
 
 Check that both fits report `passed: true`. Left and right wrist results use `wrist_roll_L_Link` and `wrist_roll_R_Link` respectively, with intrinsics matched to the camera's image resolution. If you set `--session`, use the same directory for capture, intrinsics and extrinsics, then pass that session's result paths to the validation commands.
 
-## Independent touch validation
+## Choose a validation method
 
-1. Touch one fixed point with a rigid probe in at least four wrist orientations. Record each pose with `state --output`, then fit the probe TCP with `pivot --states`.
-2. Save a fresh synchronized checkerboard view with `capture --session data/touch_check --count 1`. Keep the board fixed and run `select-validation --frame data/touch_check/view-001` to pick three noncollinear corners.
-3. Touch the corners in order and record one state per touch. Pass the three files to `validate --states` and the probe fit to `--tcp`. The report records the maximum error against a default limit of 10 mm.
+| Method | Requires | Pass criteria |
+|---|---|---|
+| [Dual-camera visual validation](sp_vision/visual_validation.md) | A calibrated head and either calibrated wrist, viewing the same fixed board | After corner confirmation, the two board-pose estimates must agree within 15 mm and 2° by default. No probe is required. |
+| [Independent touch validation](sp_vision/touch_validation.md) | Any one calibrated camera, a rigid probe and measured controller joints | The maximum distance between predicted and touched points must be at most 10 mm by default. |
 
-Wrist `pivot` and `validate` default to the camera-side arm. Pass `--side left` or `--side right` for head validation or to use the opposite arm. Run `sp-vision-head <subcommand> --help` or `sp-vision-wrist <subcommand> --help` for arguments. The separate `sp-vision-capture` ROS 2 diagnostic saves a single image without synchronized joint state.
+Choose based on the task. The dual-camera report measures relative agreement. The touch report measures physical point error in the base frame. Touch validation works with one calibrated camera. Visual validation uses a calibrated camera pair. Both methods save their own reports.
 
 ## Preparation references
 

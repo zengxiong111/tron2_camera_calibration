@@ -25,6 +25,7 @@ test = ["pytest>=7", "websockets>=12,<17"]
 sp-vision-head = "sp_vision.calibration:main"
 sp-vision-wrist = "sp_vision.calibration_wrist:main"
 sp-vision-capture = "sp_vision.capture_ros2_image:main"
+sp-vision-visual = "sp_vision.wrist_in_head_overlay:main"
 
 [tool.setuptools]
 include-package-data = true

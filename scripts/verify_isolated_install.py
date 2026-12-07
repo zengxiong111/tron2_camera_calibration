@@ -40,7 +40,7 @@ def main() -> int:
         run([uv, "pip", "install", "--python", str(python), f"{wheels[0]}[test,live]"], cwd=work, env=clean_env)
         bin_dir = venv / "bin"
 
-        for command in ("sp-vision-head", "sp-vision-wrist", "sp-vision-capture"):
+        for command in ("sp-vision-head", "sp-vision-wrist", "sp-vision-capture", "sp-vision-visual"):
             result = run([str(bin_dir / command), "--help"], cwd=work, env=clean_env)
             if not result.stdout.strip():
                 raise RuntimeError(f"{command} --help returned no output")

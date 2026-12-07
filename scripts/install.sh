@@ -2,8 +2,7 @@
 # Create the project virtual environment and install the calibration tools.
 #
 # This is the step that produces .venv/bin/python together with the
-# .venv/bin/sp-vision-head, .venv/bin/sp-vision-wrist and
-# .venv/bin/sp-vision-capture runtime units. README commands use that interpreter.
+# The four sp-vision command entrypoints are installed in .venv/bin.
 #
 # Requirements: a Python 3.10-or-newer executable (default "python3.10",
 # override with TRON2_PYTHON), its venv/ensurepip modules, OpenCV's shared
@@ -30,5 +29,6 @@ export PIP_INDEX_URL="${TRON2_PIP_INDEX_URL:-https://pypi.org/simple}"
 .venv/bin/sp-vision-head --help >/dev/null
 .venv/bin/sp-vision-wrist --help >/dev/null
 .venv/bin/sp-vision-capture --help >/dev/null
+.venv/bin/sp-vision-visual --help >/dev/null
 echo "Installed. Run the calibration guides with this environment, for example:"
 echo "  .venv/bin/python sp_vision/calibration.py --help"

@@ -60,9 +60,10 @@ calibrate extrinsics --session "$fit" --intrinsics "$intrinsics" --output "$extr
 
 外参 `T_pitch_camera` 将彩色光学坐标转换到 `head_pitch_Link`。在基座下使用它时，应由与图像同步的头部关节角计算 `T_base_pitch`，再与 `T_pitch_camera` 相乘。
 
-## 4. 独立触点验证
+## 4. 选择一种验证方式
 
-保持同一终端和棋盘位置，按[独立触点验证](touch_validation.zh-CN.md)继续。从本例的 `touch_side=right` 开始，也可在记录 TCP 前选左臂。外参拟合结果与独立触点报告分别检查。
+- 已有同一台机器的腕部内外参，可按[双相机视觉验证](visual_validation.zh-CN.md)检查头部与腕部的相对几何。
+- 需要验证实体触点误差时，保持同一终端和棋盘位置，按[独立触点验证](touch_validation.zh-CN.md)继续。本例为 `touch_side=right`，也可在记录 TCP 前选左臂。
 
 ## 常见失败
 

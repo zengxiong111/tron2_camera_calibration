@@ -63,9 +63,10 @@ calibrate extrinsics --session "$fit" --intrinsics "$intrinsics" --output "$extr
 
 确认两份结果都显示 `passed: true`。内参查看 `rms_px` 和径向畸变的最小导数。外参查看 `training`、`holdout`、`outliers` 和 `calibrated_from_nominal`。结果种类为 `sp_vision_left_wrist_extrinsics` 或 `sp_vision_right_wrist_extrinsics`，`T_wrist_roll_camera` 将该相机坐标转换到同侧 roll 连杆。用于基座坐标时，与图像同步的该侧连杆位姿相乘。
 
-## 4. 独立触点验证
+## 4. 选择一种验证方式
 
-保持同一终端，按[独立触点验证](touch_validation.zh-CN.md)继续。示例已将触碰侧设为相机同侧。使用本次会话的内外参与同一把刚性触针。
+- 已有同一台机器的头部内外参，可按[双相机视觉验证](visual_validation.zh-CN.md)检查本侧腕部与头部的相对几何。
+- 需要验证实体触点误差时，保持同一终端，按[独立触点验证](touch_validation.zh-CN.md)继续。示例使用同侧手臂及本次会话内外参。
 
 ## 常见失败
 

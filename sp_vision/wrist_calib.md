@@ -63,9 +63,10 @@ Press `s` to save, `f` to flip corner order, `r` or Space to reacquire, and `q` 
 
 Verify that both fits report `passed: true`. For intrinsics, inspect `rms_px` and the minimum radial derivative. For extrinsics, inspect `training`, `holdout`, `outliers` and `calibrated_from_nominal`. The result kind is `sp_vision_left_wrist_extrinsics` or `sp_vision_right_wrist_extrinsics`. `T_wrist_roll_camera` maps that camera into its own roll link. To express it in the base frame, compose it with the image-synchronized pose of that link.
 
-## 4. Validate with independent touch points
+## 4. Choose a validation method
 
-Keep the same terminal and follow the [independent touch validation guide](touch_validation.md). This example uses the camera-side arm for touching. Use the results from this session and the same rigid probe throughout validation.
+- With calibrated head results for the same robot, use [dual-camera visual validation](visual_validation.md) to check relative wrist-to-head geometry.
+- For physical point error, keep the same terminal and follow [independent touch validation](touch_validation.md). This example uses the camera-side arm and the parameters from this session.
 
 ## Troubleshooting
 

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-支持 TRON2 头部、左腕和右腕彩色相机的采集、内参标定、手眼外参求解和独立触点验证。离线求解只需 Python 环境。采集和状态命令只读取传感器数据。
+支持 TRON2 头部、左腕和右腕彩色相机的采集、内参标定和手眼外参求解。内外参通过后，可选择双相机视觉验证或独立触点验证。采集和状态命令只读取传感器数据。
 
 ## 安装
 
@@ -15,7 +15,7 @@ TRON2_PYTHON=python3 bash scripts/install.sh
 source .venv/bin/activate
 ```
 
-脚本创建 `.venv`，安装依赖并检查三个命令入口。已有环境会检查 Python 版本，不会重建。可用 `TRON2_PYTHON` 指定解释器、`TRON2_PIP_INDEX_URL` 指定软件源；脚本不安装 ROS 或 `tron2_env`。
+脚本创建 `.venv`、安装依赖并检查四个命令入口。已有环境会检查 Python 版本，不会重建。可用 `TRON2_PYTHON` 指定解释器、`TRON2_PIP_INDEX_URL` 指定软件源；脚本不安装 ROS 或 `tron2_env`。
 
 ## 操作指南
 
@@ -23,6 +23,7 @@ source .venv/bin/activate
 |---|---|
 | [头部相机](sp_vision/head_calib.zh-CN.md) | 配置 ROS 1 或 WebSocket、采集头姿、求内外参 |
 | [左腕和右腕相机](sp_vision/wrist_calib.zh-CN.md) | 选侧、检查图像和关节映射、采集与求解 |
+| [双相机视觉验证](sp_vision/visual_validation.zh-CN.md) | 用头部和所选腕部的棋盘图量化相对误差，可选实时投影叠加 |
 | [独立触点验证](sp_vision/touch_validation.zh-CN.md) | 标定触针 TCP、拍照选点、逐点实触、查看报告 |
 
 ## 准备配置
@@ -64,13 +65,14 @@ sp-vision-wrist --config "$wrist_config" extrinsics
 
 内参和外参都应显示 `passed: true`。左、右腕输出分别对应 `wrist_roll_L_Link`、`wrist_roll_R_Link`，且各自使用对应分辨率的内参。若指定 `--session`，采集、内参和外参命令使用同一目录，后续验证也显式引用该会话的结果。
 
-## 独立触点验证
+## 选择一种验证方式
 
-1. 用刚性触针从至少四种腕部朝向接触同一固定点。每次用 `state --output` 保存状态，再用 `pivot --states` 求触针 TCP。
-2. 用 `capture --session data/touch_check --count 1` 另存一帧带同步状态的棋盘图像。保持棋盘固定，用 `select-validation --frame data/touch_check/view-001` 选三个不共线的角点。
-3. 按选点顺序触碰，再用 `state` 各保存一份状态。用 `validate --states` 传入这三份状态，并用 `--tcp` 指向 TCP 结果。报告给出最大误差，默认阈值为 10 mm。
+| 方式 | 需要 | 判定依据 |
+|---|---|---|
+| [双相机视觉验证](sp_vision/visual_validation.zh-CN.md) | 已标定的头部和任一侧腕部，以及两者拍到的同一固定棋盘 | 确认角点对应后，两个估计棋盘位姿之间的差异默认须 ≤15 mm、≤2°。无需触针。 |
+| [独立触点验证](sp_vision/touch_validation.zh-CN.md) | 任一已标定相机、刚性触针和控制器关节反馈 | 相机预测点与实触点之间的最大三维距离默认须 ≤10 mm。 |
 
-腕部的 `pivot` 和 `validate` 默认使用相机同侧手臂。用头部相机验证或改用另一只手臂时，通过 `--side left` 或 `--side right` 指定触碰侧。各子命令参数见 `sp-vision-head <子命令> --help` 或 `sp-vision-wrist <子命令> --help`。`sp-vision-capture` 是 ROS 2 单帧诊断工具，输出图像缺少同步关节状态。
+按任务要求选一条。双相机报告衡量相对一致性，触点报告衡量基座坐标系下的实体触点误差。单独标定一台相机时可选触点验证；具备两套内外参时可选视觉验证。两种方式各自保存验收报告。
 
 ## 准备资料
 
