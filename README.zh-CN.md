@@ -17,6 +17,14 @@ source .venv/bin/activate
 
 脚本创建 `.venv`，安装依赖并检查三个命令入口。已有环境会检查 Python 版本，不会重建。可用 `TRON2_PYTHON` 指定解释器、`TRON2_PIP_INDEX_URL` 指定软件源；脚本不安装 ROS 或 `tron2_env`。
 
+## 操作指南
+
+| 指南 | 内容 |
+|---|---|
+| [头部相机](sp_vision/head_calib.zh-CN.md) | 配置 ROS 1 或 WebSocket、采集头姿、求内外参 |
+| [左腕和右腕相机](sp_vision/wrist_calib.zh-CN.md) | 选侧、检查图像和关节映射、采集与求解 |
+| [独立触点验证](sp_vision/touch_validation.zh-CN.md) | 标定触针 TCP、拍照选点、逐点实触、查看报告 |
+
 ## 准备配置
 
 从仓库根目录进入 `sp_vision/`。只复制所需相机的配置，已有配置（含实测尺寸）可继续使用。

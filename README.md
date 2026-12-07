@@ -17,6 +17,14 @@ source .venv/bin/activate
 
 The installer creates `.venv`, installs dependencies, and checks all three CLI entrypoints. It checks an existing environment without rebuilding it. Override `TRON2_PYTHON` for another interpreter or `TRON2_PIP_INDEX_URL` for another package index. ROS and `tron2_env` require separate installation.
 
+## Operator guides
+
+| Guide | Steps |
+|---|---|
+| [Head camera](sp_vision/head_calib.md) | Configure ROS 1 or WebSocket, capture head poses and fit parameters |
+| [Left and right wrist cameras](sp_vision/wrist_calib.md) | Select a side, check image and joint mapping, then capture and fit |
+| [Independent touch validation](sp_vision/touch_validation.md) | Calibrate the probe TCP, select corners, touch them in order and read the report |
+
 ## Configure
 
 From the repository root, enter `sp_vision/`. Copy the example for the camera you need if it has no local config yet.
