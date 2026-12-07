@@ -32,6 +32,7 @@ jobs:
               "sp_vision/configs/scene.xml",
               "sp_vision/configs/head_config.example.json",
               "sp_vision/configs/wrist_config.example.json",
+              "sp_vision/configs/wrist_left_config.example.json",
           }
           missing = expected - names
           if missing:

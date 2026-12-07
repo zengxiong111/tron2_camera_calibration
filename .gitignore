@@ -11,6 +11,7 @@ dist/
 # Local camera and robot configuration
 sp_vision/configs/head_config.json
 sp_vision/configs/wrist_config.json
+sp_vision/configs/wrist_left_config.json
 sp_vision/configs/robot_profile.json
 sp_vision/local-*.json
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Right wrist camera calibration, with ROS 2 acquisition and offline solves."""
+"""Left or right wrist camera calibration, with ROS 2 acquisition and offline solves."""
 
 from __future__ import annotations
 
@@ -26,11 +26,29 @@ else:
 DEFAULT_SESSION = Path.cwd() / "data" / "wrist_camera_session"
 
 
+def camera_side(config: dict) -> str:
+    robot = config["robot"]
+    sides = {"wrist_roll_L_Link": "left", "wrist_roll_R_Link": "right"}
+    side = sides.get(robot["mount_link"])
+    if side is None:
+        raise ValueError("the camera's fixed mount must be wrist_roll_L_Link or wrist_roll_R_Link")
+    if robot.get("side", side) != side:
+        raise ValueError("robot.side does not match the wrist mount link")
+    if robot["camera_frame"] != f"{side}_wrist_camera_color_optical_frame":
+        raise ValueError("camera_frame does not match the selected wrist mount")
+    return side
+
+
+def camera_frame_id(config: dict) -> str:
+    return f"{camera_side(config)}_color_optical_frame"
+
+
 def load_config(path: Path) -> dict:
     config = common.load_config(path)
     robot = config["robot"]
-    if robot["mount_link"] != "wrist_roll_R_Link":
-        raise ValueError("the right camera's fixed mount must be wrist_roll_R_Link")
+    side = camera_side(config)
+    if config["capture"]["color_topic"] != f"/camera/{side}/color/image_resized/compressed":
+        raise ValueError(f"the {side} wrist workflow requires the {side} resized color topic")
     source = robot["ros2_joint_names"]["left"] + robot["ros2_joint_names"]["right"]
     target = robot["arm_joint_names"]["left"] + robot["arm_joint_names"]["right"]
     if len(source) != 14 or len(set(source)) != 14 or len(target) != 14 or len(set(target)) != 14:
@@ -52,9 +70,10 @@ def arm_state(config: dict, joints: dict) -> list[float]:
 
 def capture_pair(config: dict) -> tuple[np.ndarray, dict]:
     settings = config["capture"]
+    side = camera_side(config)
     topic = settings["color_topic"]
-    if topic != "/camera/right/color/image_resized/compressed":
-        raise ValueError("this right wrist workflow requires the right resized color topic")
+    if topic != f"/camera/{side}/color/image_resized/compressed":
+        raise ValueError(f"this {side} wrist workflow requires the {side} resized color topic")
     timeout = float(settings.get("timeout_s", 8))
     if not 0 < timeout <= 60:
         raise ValueError("capture.timeout_s must be in (0, 60]")
@@ -96,7 +115,13 @@ while time.monotonic() < deadline:
             selected = (image, state)
             break
 if selected is None:
-    print('no fresh right wrist image and synchronized joint state', file=sys.stderr)
+    details = f'images={{len(images)}}, joint_states={{len(states)}}'
+    if images:
+        details += f', image_age_ms={{(time.time_ns() - images[-1][0]) / 1e6:.1f}}'
+    if images and states:
+        skew = min(abs(state[0] - images[-1][0]) for state in states) / 1e6
+        details += f', nearest_state_skew_ms={{skew:.1f}}'
+    print('no fresh {side} wrist image and synchronized joint state on {topic}: ' + details, file=sys.stderr)
     sys.exit(2)
 image, state = selected
 print(json.dumps({{'image_b64': base64.b64encode(image[2]).decode('ascii'),
@@ -122,9 +147,11 @@ PY
         raise RuntimeError(result.stderr.decode(errors="replace").strip() or
                            f"remote capture exited {result.returncode}")
     payload = json.loads(result.stdout)
+    if payload.get("frame_id") != camera_frame_id(config):
+        raise ValueError(f"unexpected {side} camera frame ID: {payload.get('frame_id')!r}")
     image = cv2.imdecode(np.frombuffer(base64.b64decode(payload.pop("image_b64")), dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None:
-        raise ValueError("right wrist JPEG could not be decoded")
+        raise ValueError(f"{side} wrist image could not be decoded")
     return image, payload
 
 
@@ -134,7 +161,7 @@ def check_frame(config: dict, frame: dict) -> list[float]:
     limit = float(config["capture"].get("max_state_skew_ms", 100))
     if abs(image_ns - joint_ns) / 1e6 > limit:
         raise ValueError("image and joint state exceed the synchronization limit")
-    if frame.get("camera_frame_id") != "right_color_optical_frame":
+    if frame.get("camera_frame_id") != camera_frame_id(config):
         raise ValueError("unexpected camera frame ID")
     joints = sync.get("joints", {})
     arm = arm_state(config, joints)
@@ -160,7 +187,7 @@ def check_model_consistency(config: dict, model) -> dict:
     translation = float(np.linalg.norm(urdf[:3, 3] - mjcf[:3, 3]))
     rotation = math.degrees(common.rotation_angle(urdf[:3, :3].T @ mjcf[:3, :3]))
     if translation > 1e-5 or rotation > .01:
-        raise ValueError(f"URDF and MJCF right camera chains differ: {translation} m, {rotation} deg")
+        raise ValueError(f"URDF and MJCF {camera_side(config)} camera chains differ: {translation} m, {rotation} deg")
     return {"passed": True, "translation_m": translation, "rotation_deg": rotation}
 
 
@@ -181,7 +208,7 @@ def capture_command(config: dict, session: Path, count: int, append: bool) -> No
                 image, sample = capture_pair(config)
                 frame = {
                     "schema_version": 1,
-                    "camera_id": "right_wrist_color",
+                    "camera_id": f"{camera_side(config)}_wrist_color",
                     "camera_frame_id": sample["frame_id"],
                     "timestamp_s": time.time(),
                     "arm_q14": arm_state(config, sample["joints"]),
@@ -189,13 +216,14 @@ def capture_command(config: dict, session: Path, count: int, append: bool) -> No
                     "pattern": dict(config["board"]),
                     "corner_order_reversed_180": False,
                 }
+                check_frame(config, frame)
                 flip = False
                 while True:
                     corners, metrics = common.detect_board(image, config, flip)
                     frame["corner_order_reversed_180"] = flip
                     frame["detection"] = metrics
                     marked = common.draw_detection(image, corners, config, metrics)
-                    cv2.imshow("sp_vision right wrist calibration", marked)
+                    cv2.imshow(f"sp_vision {camera_side(config)} wrist calibration", marked)
                     key = cv2.waitKey(0) & 0xFF
                     if key in (ord("q"), 27):
                         return
@@ -251,6 +279,9 @@ def probe_command(config: dict, output: Path) -> None:
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         vendor_error = str(error)
     image, sample = capture_pair(config)
+    arm = arm_state(config, sample["joints"])
+    check_frame(config, {"camera_frame_id": sample["frame_id"], "arm_q14": arm,
+                         "sensor_sync": sample})
     after = None
     if before is not None:
         try:
@@ -262,7 +293,6 @@ def probe_command(config: dict, output: Path) -> None:
     image_path = output.with_suffix(".png")
     if not cv2.imwrite(str(image_path), image):
         raise OSError(f"cannot save {image_path}")
-    arm = arm_state(config, sample["joints"])
     mapping_check = {"available": before is not None and after is not None}
     if mapping_check["available"]:
         before_values, after_values, ros_values = map(np.asarray, (before, after, arm))
@@ -275,7 +305,8 @@ def probe_command(config: dict, output: Path) -> None:
                               "comparison": "ROS 2 named joints versus the controller arm_q14 used by head touch validation"})
     else:
         mapping_check["reason"] = vendor_error or "controller state was unavailable"
-    report = {"schema_version": 1, "camera_frame_id": sample["frame_id"],
+    report = {"schema_version": 1, "side": camera_side(config),
+              "color_topic": config["capture"]["color_topic"], "camera_frame_id": sample["frame_id"],
               "image_stamp_ns": sample["image_stamp_ns"], "joint_stamp_ns": sample["joint_stamp_ns"],
               "state_skew_ms": abs(sample["image_stamp_ns"] - sample["joint_stamp_ns"]) / 1e6,
               "ros2_named_joints": sample["joints"], "arm_q14": arm,
@@ -313,8 +344,8 @@ def intrinsics_command(config, session, output):
         raise ValueError("wrist camera session has no saved views")
     for path in views:
         frame = common.read_json(path / "frame.json")
-        if frame.get("camera_frame_id") != "right_color_optical_frame":
-            raise ValueError(f"{path} is not a right wrist color frame")
+        if frame.get("camera_frame_id") != camera_frame_id(config):
+            raise ValueError(f"{path} is not a {camera_side(config)} wrist color frame")
     passed = common.intrinsics_command(config, session, output)
     result = common.read_json(output)
     result["camera_frame"] = config["robot"]["camera_frame"]
@@ -368,7 +399,8 @@ def extrinsics_command(config, session, intrinsics_path, output):
         item["translation_m"] <= limit_m and item["rotation_rad"] <= limit_rad
         for item in train_report + holdout_report))
     nominal = nominal_matrix(config, model)
-    result = {"schema_version": 1, "kind": "sp_vision_right_wrist_extrinsics", "passed": passed,
+    result = {"schema_version": 1, "kind": f"sp_vision_{camera_side(config)}_wrist_extrinsics", "passed": passed,
+              "side": camera_side(config),
               "mount_link": config["robot"]["mount_link"], "camera_frame": config["robot"]["camera_frame"],
               "T_wrist_roll_camera": X, "T_base_board": Z, "nominal_T_wrist_roll_camera": nominal,
               "calibrated_from_nominal": {"translation_m": float(np.linalg.norm(X[:3, 3] - nominal[:3, 3])),
@@ -393,7 +425,9 @@ def select_validation_command(config, frame_dir, intrinsics_path, extrinsics_pat
         raise ValueError("intrinsics and extrinsics must pass before validation")
     if intrinsics.get("camera_frame") != config["robot"]["camera_frame"] or intrinsics.get("color_topic") != config["capture"]["color_topic"]:
         raise ValueError("intrinsics result does not belong to this wrist camera topic")
-    if extrinsics.get("kind") != "sp_vision_right_wrist_extrinsics" or extrinsics.get("mount_link") != config["robot"]["mount_link"]:
+    if (extrinsics.get("kind") != f"sp_vision_{camera_side(config)}_wrist_extrinsics"
+            or extrinsics.get("mount_link") != config["robot"]["mount_link"]
+            or extrinsics.get("camera_frame") != config["robot"]["camera_frame"]):
         raise ValueError("extrinsics result does not belong to this wrist camera")
     common.check_intrinsics_pattern(config, intrinsics)
     image, frame, corners, metrics = common.load_view(frame_dir, config)
@@ -474,38 +508,39 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--config", type=Path, default=Path(__file__).resolve().parent / "configs" / "wrist_config.example.json")
     commands = result.add_subparsers(dest="command", required=True)
     probe = commands.add_parser("probe", help="save one camera frame and named ROS 2 joint state")
-    probe.add_argument("--output", type=Path, default=DEFAULT_SESSION / "state-probe.json")
+    probe.add_argument("--output", type=Path)
     capture = commands.add_parser("capture")
     common.add_board_arguments(capture)
-    capture.add_argument("--session", type=Path, default=DEFAULT_SESSION)
+    capture.add_argument("--session", type=Path)
     capture.add_argument("--count", type=int, default=40)
     capture.add_argument("--append", action="store_true")
     intrinsic = commands.add_parser("intrinsics")
     common.add_board_arguments(intrinsic)
-    intrinsic.add_argument("--session", type=Path, default=DEFAULT_SESSION)
-    intrinsic.add_argument("--output", type=Path, default=DEFAULT_SESSION / "wrist_intrinsics.json")
+    intrinsic.add_argument("--session", type=Path)
+    intrinsic.add_argument("--output", type=Path)
     extrinsic = commands.add_parser("extrinsics")
     common.add_board_arguments(extrinsic)
-    extrinsic.add_argument("--session", type=Path, default=DEFAULT_SESSION)
-    extrinsic.add_argument("--intrinsics", type=Path, default=DEFAULT_SESSION / "wrist_intrinsics.json")
-    extrinsic.add_argument("--output", type=Path, default=DEFAULT_SESSION / "wrist_extrinsics.json")
-    pivot = commands.add_parser("pivot", help="fit a right-arm TCP tip from fixed-point touch states")
+    extrinsic.add_argument("--session", type=Path)
+    extrinsic.add_argument("--intrinsics", type=Path)
+    extrinsic.add_argument("--output", type=Path)
+    pivot = commands.add_parser("pivot", help="fit a TCP tip from fixed-point touch states")
+    pivot.add_argument("--side", choices=("left", "right"), help="touch arm (defaults to the camera side)")
     pivot.add_argument("--states", required=True, nargs="+", type=Path)
-    pivot.add_argument("--output", type=Path, default=DEFAULT_SESSION / "tcp" / "wrist_tcp_pivot.json")
+    pivot.add_argument("--output", type=Path)
     selection = commands.add_parser("select-validation")
     common.add_board_arguments(selection)
     selection.add_argument("--frame", required=True, type=Path)
-    selection.add_argument("--intrinsics", type=Path, default=DEFAULT_SESSION / "wrist_intrinsics.json")
-    selection.add_argument("--extrinsics", type=Path, default=DEFAULT_SESSION / "wrist_extrinsics.json")
+    selection.add_argument("--intrinsics", type=Path)
+    selection.add_argument("--extrinsics", type=Path)
     selection.add_argument("--corner", action="append", type=common.parse_corner)
     selection.add_argument("--reuse-selection", type=Path)
-    selection.add_argument("--output", type=Path, default=DEFAULT_SESSION / "wrist_selection.json")
+    selection.add_argument("--output", type=Path)
     validation = commands.add_parser("validate")
-    validation.add_argument("--selection", type=Path, default=DEFAULT_SESSION / "wrist_selection.json")
-    validation.add_argument("--side", choices=("left", "right"), default="right")
+    validation.add_argument("--selection", type=Path)
+    validation.add_argument("--side", choices=("left", "right"), help="touch arm (defaults to the camera side)")
     validation.add_argument("--states", required=True, type=Path, nargs=3)
     validation.add_argument("--tcp", type=Path)
-    validation.add_argument("--output", type=Path, default=DEFAULT_SESSION / "wrist_validation.json")
+    validation.add_argument("--output", type=Path)
     state = commands.add_parser("state", help="record one read-only controller arm/head state as JSON")
     state.add_argument(
         "--output",
@@ -520,6 +555,21 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     config = load_config(args.config)
     common.apply_board_arguments(config, args)
+    default_session = (DEFAULT_SESSION if camera_side(config) == "right"
+                       else DEFAULT_SESSION.with_name("left_wrist_camera_session"))
+    session = getattr(args, "session", None) or default_session
+    if hasattr(args, "session"):
+        args.session = session
+    for name, filename in (("intrinsics", "wrist_intrinsics.json"),
+                           ("extrinsics", "wrist_extrinsics.json"),
+                           ("selection", "wrist_selection.json")):
+        if hasattr(args, name) and getattr(args, name) is None:
+            setattr(args, name, session / filename)
+    outputs = {"probe": "state-probe.json", "intrinsics": "wrist_intrinsics.json",
+               "extrinsics": "wrist_extrinsics.json", "pivot": "tcp/wrist_tcp_pivot.json",
+               "select-validation": "wrist_selection.json", "validate": "wrist_validation.json"}
+    if args.command in outputs and args.output is None:
+        args.output = session / outputs[args.command]
     if args.command == "probe":
         probe_command(config, args.output)
     elif args.command == "capture":
@@ -529,12 +579,12 @@ def main(argv=None) -> int:
     elif args.command == "extrinsics":
         return 0 if extrinsics_command(config, args.session, args.intrinsics, args.output) else 1
     elif args.command == "pivot":
-        return 0 if common.pivot_command(config, "right", args.states, args.output) else 1
+        return 0 if common.pivot_command(config, args.side or camera_side(config), args.states, args.output) else 1
     elif args.command == "select-validation":
         select_validation_command(config, args.frame, args.intrinsics, args.extrinsics,
                                   args.output, args.corner, args.reuse_selection)
     elif args.command == "validate":
-        return 0 if validate_command(config, args.selection, args.side, args.states,
+        return 0 if validate_command(config, args.selection, args.side or camera_side(config), args.states,
                                      args.tcp, args.output) else 1
     elif args.command == "state":
         common.state_command(config, args.output)

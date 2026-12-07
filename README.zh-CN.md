@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-用于 TRON2 头部和右腕彩色相机的采集、内参标定、手眼外参求解与独立触点验证。离线求解不需要 ROS；采集和状态读取只读传感器，不发送运动指令。
+支持 TRON2 头部、左腕和右腕彩色相机的采集、内参标定、手眼外参求解和独立触点验证。离线求解只需 Python 环境。采集和状态命令只读取传感器数据。
 
 ## 安装
 
@@ -17,62 +17,63 @@ source .venv/bin/activate
 
 脚本创建 `.venv`，安装依赖并检查三个命令入口。已有环境会检查 Python 版本，不会重建。可用 `TRON2_PYTHON` 指定解释器、`TRON2_PIP_INDEX_URL` 指定软件源；脚本不安装 ROS 或 `tron2_env`。
 
-## 使用流程
+## 准备配置
 
-1. 将 `sp_vision/configs/` 中所需的 `*.example.json` 复制为对应的本地 JSON，填写连接配置。
-2. 自行前往[棋盘格生成器](https://calib.io/zh/pages/camera-calibration-pattern-generator)生成、下载并打印棋盘格；清点内角点数量并**实测打印后的方格边长**，再填写配置。示例为 7×10 内角点，即 8×11 个方格。
-3. 固定棋盘，采集约 40 个不同姿态；依次求解内参、外参。
-4. 标定刚性触针 TCP，再用三个角点做独立触碰验证。
+从仓库根目录进入 `sp_vision/`。只复制所需相机的配置，已有配置（含实测尺寸）可继续使用。
 
-命令从 `sp_vision/` 运行；配置内路径相对 JSON 文件，数据路径相对当前目录。用 `sp-vision-head --help`、`sp-vision-wrist --help`、`sp-vision-capture --help` 查看参数。
+| 相机 | 示例 → 本地配置（均在 `configs/`） | 默认数据目录 |
+|---|---|---|
+| 头部 | `head_config.example.json` → `head_config.json` | `data/head_camera_session/` |
+| 左腕 | `wrist_left_config.example.json` → `wrist_left_config.json` | `data/left_wrist_camera_session/` |
+| 右腕 | `wrist_config.example.json` → `wrist_config.json` | `data/wrist_camera_session/` |
 
-### 实测棋盘格尺寸
+- 打印并固定平整的棋盘。数清内角点（例如 7×10），填入 `board.columns` 和 `board.rows`。沿横、纵方向各量多个方格的总长度，除以方格数，确认一致后换算成米，填入 `board.square_m`。采集、求解和验证使用同一实测尺寸。
+- 头部使用本机 ROS 1 Noetic 或 WebSocket 桥接，只需彩色图像和同步头部关节状态。复制 `robot_profile.example.json` 为 `robot_profile.json`，填写 `camera` 连接项，让 `capture.profile` 指向它。
+- 左右腕通过 SSH 公钥登录相机主机，读取 ROS 2 Foxy 的彩色图像和同步关节状态。检查 `capture.host`、ROS 环境和域编号，必要时设置 `capture.ssh_identity_file`。左、右腕分别使用 `/camera/left/color/image_resized/compressed` 和 `/camera/right/color/image_resized/compressed`。
+- `state` 和腕部 `probe` 的可选控制器对比需要兼容的 `tron2_env`。在 `robot_profile.json` 中填入 `robot.host` 和 `robot.port`，再设置相机配置的 `capture.state_profile`。
 
-使用最终打印并固定好的实体棋盘，用卡尺或直尺沿横向和纵向分别测量多个连续方格的总长度，再除以方格数；在不同位置重复测量，检查打印缩放和横纵尺寸是否一致。测的是**单个方格的边长**，不是整张纸、白边或内角点间隔总长。
+配置内的相对路径以配置文件所在目录为准。命令中的数据路径以当前目录为准。
 
-将实测毫米数除以 1000，填入本地 `head_config.json` / `wrist_config.json` 的 `board.square_m`；`board.columns` 和 `board.rows` 填内角点数。头部示例的 `0.021` 和腕部示例的 `0.015` 都只是示例，不能当作实测值。若横纵缩放不同或棋盘不平整，应重新制作后测量。采集、内参、外参和验证必须使用同一组实测尺寸；修改尺寸后需重新求解和验证。
+## 采集与求解
 
-### 采集与求解
-
-```bash
-cd sp_vision
-cp configs/head_config.example.json configs/head_config.json
-cp configs/wrist_config.example.json configs/wrist_config.json
-cp configs/robot_profile.example.json configs/robot_profile.json
-```
-
-先编辑本地配置：填入实测棋盘尺寸、连接地址和话题；将 `capture.profile`（头部）及 `capture.state_profile` 指向 `robot_profile.json`。头部选择 ROS 或桥接后端；腕部先配置 SSH 公钥登录，必要时设置 `capture.ssh_identity_file`。
+在 `sp_vision/` 下运行选定相机的命令。下面的腕部示例使用左腕，改用右腕时把配置换成 `configs/wrist_config.json`。
 
 ```bash
-python calibration.py --config configs/head_config.json capture --session data/head --count 40
-python calibration.py --config configs/head_config.json intrinsics --session data/head --output data/head/head_intrinsics.json
-python calibration.py --config configs/head_config.json extrinsics --session data/head --intrinsics data/head/head_intrinsics.json --output data/head/head_extrinsics.json
+# 头部
+sp-vision-head --config configs/head_config.json capture --count 40
+sp-vision-head --config configs/head_config.json intrinsics
+sp-vision-head --config configs/head_config.json extrinsics
 
-python calibration_wrist.py --config configs/wrist_config.json capture --session data/wrist --count 40
-python calibration_wrist.py --config configs/wrist_config.json intrinsics --session data/wrist --output data/wrist/wrist_intrinsics.json
-python calibration_wrist.py --config configs/wrist_config.json extrinsics --session data/wrist --intrinsics data/wrist/wrist_intrinsics.json --output data/wrist/wrist_extrinsics.json
+# 左腕
+wrist_config=configs/wrist_left_config.json
+sp-vision-wrist --config "$wrist_config" probe
+sp-vision-wrist --config "$wrist_config" capture --count 40
+sp-vision-wrist --config "$wrist_config" intrinsics
+sp-vision-wrist --config "$wrist_config" extrinsics
 ```
 
-采集时 `s` 保存、`f` 翻转角点顺序、`r`/空格重拍、`q` 退出。固定棋盘，变化头部或腕部姿态，等待稳定后再保存。完整采集会替换旧视图，追加需加 `--append`。拟合结果要求 `passed: true`；再通过 `state` 记录触针姿态、`pivot` 求 TCP、`select-validation` 选三个非共线角点，按编号触碰并保存状态，最后运行 `validate`。各子命令的参数见 `--help`。
+腕部 `probe` 可在无棋盘时检查彩色图像与关节状态是否同步。采集时保持棋盘固定，改变头部或所选腕部的姿态，停稳后按 `s` 保存。腕部至少绕两个不平行的轴改变朝向。`f` 翻转角点顺序，`r` 或空格重拍，`q` 退出。完整采集会替换会话中的旧视图，要追加请用 `--append`。
 
-| 功能 | 额外运行条件 |
-|---|---|
-| 离线内外参、TCP 与验证 | 安装后的 Python 环境 |
-| 头部采集 | 本机 ROS 1 Noetic 或 WebSocket 桥接；只需彩色图像和同步头部关节状态，不需要深度图或已有内参 |
-| 右腕采集 | 相机主机上的 ROS 2 Foxy、图像和关节状态话题，以及 SSH 公钥登录；可用 `capture.ssh_identity_file` 指定私钥 |
-| `state` / 腕部 `probe` 控制器对比 | 另行安装兼容的 `tron2_env`，填写 `robot.host` / `robot.port` |
-| 单帧诊断 | ROS 2 主机及 SSH；图像不含同步关节状态，不能直接用于标定 |
+内参和外参都应显示 `passed: true`。左、右腕输出分别对应 `wrist_roll_L_Link`、`wrist_roll_R_Link`，且各自使用对应分辨率的内参。若指定 `--session`，采集、内参和外参命令使用同一目录，后续验证也显式引用该会话的结果。
+
+## 独立触点验证
+
+1. 用刚性触针从至少四种腕部朝向接触同一固定点。每次用 `state --output` 保存状态，再用 `pivot --states` 求触针 TCP。
+2. 用 `capture --session data/touch_check --count 1` 另存一帧带同步状态的棋盘图像。保持棋盘固定，用 `select-validation --frame data/touch_check/view-001` 选三个不共线的角点。
+3. 按选点顺序触碰，再用 `state` 各保存一份状态。用 `validate --states` 传入这三份状态，并用 `--tcp` 指向 TCP 结果。报告给出最大误差，默认阈值为 10 mm。
+
+腕部的 `pivot` 和 `validate` 默认使用相机同侧手臂。用头部相机验证或改用另一只手臂时，通过 `--side left` 或 `--side right` 指定触碰侧。各子命令参数见 `sp-vision-head <子命令> --help` 或 `sp-vision-wrist <子命令> --help`。`sp-vision-capture` 是 ROS 2 单帧诊断工具，输出图像缺少同步关节状态。
 
 ## 准备资料
 
-- [棋盘格生成器](https://calib.io/zh/pages/camera-calibration-pattern-generator)：棋盘格需自行生成、下载并打印；打印后实测方格边长并更新配置。
+- [棋盘格生成器](https://calib.io/zh/pages/camera-calibration-pattern-generator)：生成和下载打印图案。
 - [TRON2 SDK 开发指南](https://www.limxdynamics.com/zh/documents/847884267345285120)：开发连接说明及 SSH 登录密码。腕部脚本使用免密登录，请先按指南登录并授权公钥。
 - [TRON2 用户手册](https://www.limxdynamics.com/zh/documents/844648486841487360)：联网步骤及 Wi-Fi 密码。
 - [TRON2 官方机器人模型](https://github.com/limxdynamics/tron2-robot-description)：双臂＋头部等配置的 URDF/xacro 与模型资源；选择与实机一致的型号。仓库自带模型是求解器使用的运动学快照，不随官方仓库自动更新。
 
 ## 结果与坐标约定
 
-已发布[头部与右腕内外参](calibration_results/README.zh-CN.md)。它们通过内部拟合检查，但独立触点误差为头部 **14.42 mm**、右腕 **12.26 mm**，均未达到 10 mm 阈值。复用前应按目标模型重新求解并验证。
+[已发布结果](calibration_results/README.zh-CN.md)包含头部和右腕参数。2026-11-12 批次通过离线拟合，独立触点验证尚未执行。左腕可按上面的流程生成自己的参数。
 
 `T_A_B` 表示从 B 到 A 的变换，平移单位为米、关节角为弧度。桌面任务中，物理基座原点固定高于桌面顶部 **0.45 m**，即 `z_physical_base_world - z_tabletop_world = 0.45 m`；不能用 URDF root 或腕部原点代替物理基座原点。模型快照不包含网格，只用于运动学求解。内外参 `passed: true` 不代表独立触碰验收通过。
 

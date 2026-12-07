@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Capture and calibrate TRON2 head and right-wrist color cameras, solve hand-eye extrinsics, and validate with independent touch points. Offline solving needs no ROS. Capture and state commands read sensors without sending motion commands.
+Capture and calibrate the TRON2 head, left-wrist and right-wrist color cameras, solve hand-eye extrinsics, and validate with independent touch points. Offline solving needs only the Python environment. Capture and state commands read sensor data.
 
 ## Install
 
@@ -17,62 +17,63 @@ source .venv/bin/activate
 
 The installer creates `.venv`, installs dependencies, and checks all three CLI entrypoints. It checks an existing environment without rebuilding it. Override `TRON2_PYTHON` for another interpreter or `TRON2_PIP_INDEX_URL` for another package index. ROS and `tron2_env` require separate installation.
 
-## Workflow
+## Configure
 
-1. Copy the required `*.example.json` files in `sp_vision/configs/` to local JSON files and fill in connection settings.
-2. Generate, download and print your own board using the [pattern generator](https://calib.io/zh/pages/camera-calibration-pattern-generator). Count its inner corners and **measure the printed square size**, then update the config. The example has 7×10 inner corners, or 8×11 printed squares.
-3. Fix the board, capture about 40 distinct poses, then solve intrinsics and extrinsics.
-4. Calibrate a rigid probe TCP and independently validate three board corners.
+From the repository root, enter `sp_vision/`. Copy the example for the camera you need if it has no local config yet.
 
-Run script examples from `sp_vision/`; config paths resolve relative to the JSON file, data paths relative to the working directory. See `sp-vision-head --help`, `sp-vision-wrist --help`, and `sp-vision-capture --help` for options.
+| Camera | Example → local config (in `configs/`) | Default data directory |
+|---|---|---|
+| Head | `head_config.example.json` → `head_config.json` | `data/head_camera_session/` |
+| Left wrist | `wrist_left_config.example.json` → `wrist_left_config.json` | `data/left_wrist_camera_session/` |
+| Right wrist | `wrist_config.example.json` → `wrist_config.json` | `data/wrist_camera_session/` |
 
-### Measure the printed board
+- Print and mount a flat checkerboard. Set `board.columns` and `board.rows` to the inner-corner counts (for example, 7×10). Measure several consecutive squares on each axis and divide by their count. Check that both axes agree, then set `board.square_m` to the measured side length in metres. Use the same dimensions for capture, fitting and validation.
+- Head capture uses local ROS 1 Noetic or a WebSocket bridge and reads only color and synchronized head joint state. Copy `robot_profile.example.json` to `robot_profile.json`, enter the `camera` connection settings, and point `capture.profile` to it.
+- Both wrists use SSH public-key login to read color and synchronized joint state from ROS 2 Foxy on the camera host. Check `capture.host`, the ROS environment and domain, and set `capture.ssh_identity_file` if needed. The left and right color topics are `/camera/left/color/image_resized/compressed` and `/camera/right/color/image_resized/compressed`, respectively.
+- `state` and the optional controller comparison in wrist `probe` need a compatible `tron2_env`. Set `robot.host` and `robot.port` in `robot_profile.json`, then point the camera's `capture.state_profile` to it.
 
-Use calipers or a ruler on the final printed, mounted board. Measure across several consecutive squares horizontally and vertically, then divide each length by the number of squares. Repeat at different locations to check print scaling and equal horizontal/vertical dimensions. The required value is the **side length of one square**, excluding the paper and border.
+Paths inside a config are relative to its location. Data paths in commands are relative to your working directory.
 
-Divide the measured millimetres by 1000 and set `board.square_m` in local `head_config.json` / `wrist_config.json`. Set `board.columns` and `board.rows` to inner-corner counts. The head example's `0.021` and wrist example's `0.015` are examples, not measurements of your board. Remake and remeasure a warped or unevenly scaled board. Capture, intrinsics, extrinsics and validation must use the same measured geometry; re-solve and revalidate after changing it.
+## Capture and solve
 
-### Capture and solve
-
-```bash
-cd sp_vision
-cp configs/head_config.example.json configs/head_config.json
-cp configs/wrist_config.example.json configs/wrist_config.json
-cp configs/robot_profile.example.json configs/robot_profile.json
-```
-
-Edit the local configs first: enter measured board geometry, addresses and topics. Point `capture.profile` (head) and `capture.state_profile` to `robot_profile.json`. Select ROS or the bridge for head capture. Set up SSH public-key login for the wrist, optionally selecting `capture.ssh_identity_file`.
+Run the commands for your camera from `sp_vision/`. The wrist example uses the left camera. For the right camera, set the config to `configs/wrist_config.json`.
 
 ```bash
-python calibration.py --config configs/head_config.json capture --session data/head --count 40
-python calibration.py --config configs/head_config.json intrinsics --session data/head --output data/head/head_intrinsics.json
-python calibration.py --config configs/head_config.json extrinsics --session data/head --intrinsics data/head/head_intrinsics.json --output data/head/head_extrinsics.json
+# Head
+sp-vision-head --config configs/head_config.json capture --count 40
+sp-vision-head --config configs/head_config.json intrinsics
+sp-vision-head --config configs/head_config.json extrinsics
 
-python calibration_wrist.py --config configs/wrist_config.json capture --session data/wrist --count 40
-python calibration_wrist.py --config configs/wrist_config.json intrinsics --session data/wrist --output data/wrist/wrist_intrinsics.json
-python calibration_wrist.py --config configs/wrist_config.json extrinsics --session data/wrist --intrinsics data/wrist/wrist_intrinsics.json --output data/wrist/wrist_extrinsics.json
+# Left wrist
+wrist_config=configs/wrist_left_config.json
+sp-vision-wrist --config "$wrist_config" probe
+sp-vision-wrist --config "$wrist_config" capture --count 40
+sp-vision-wrist --config "$wrist_config" intrinsics
+sp-vision-wrist --config "$wrist_config" extrinsics
 ```
 
-During capture, `s` saves, `f` reverses corner order, `r`/Space reacquires and `q` quits. Keep the board fixed, vary head/wrist poses and wait for motion to settle. A completed capture replaces previous views; use `--append` to add views. Require `passed: true`, then record probe poses with `state`, fit TCP with `pivot`, choose three non-collinear corners with `select-validation`, touch and record them in order, and run `validate`. See each subcommand's `--help` for arguments.
+Wrist `probe` checks image and joint-state synchronization without a checkerboard. Keep the board fixed during capture, vary the head or selected wrist pose, and press `s` after each pose settles. Vary wrist orientation around at least two nonparallel axes. Press `f` to reverse corner order, `r` or Space to reacquire, or `q` to quit. A completed capture replaces the session's old views. Use `--append` to add views.
 
-| Function | Additional requirements |
-|---|---|
-| Offline intrinsics, extrinsics, TCP and validation | Installed Python environment |
-| Head capture | Local ROS 1 Noetic or WebSocket bridge; color and synchronized head state only, without depth or existing intrinsics |
-| Wrist capture | ROS 2 Foxy on the camera host, image and joint-state topics, and SSH public-key login; set `capture.ssh_identity_file` to select a private key |
-| `state` / wrist `probe` controller comparison | Compatible external `tron2_env` and configured `robot.host` / `robot.port` |
-| Single-frame diagnostic | ROS 2 host and SSH; the snapshot lacks synchronized joint state and cannot serve as a calibration observation |
+Check that both fits report `passed: true`. Left and right wrist results use `wrist_roll_L_Link` and `wrist_roll_R_Link` respectively, with intrinsics matched to the camera's image resolution. If you set `--session`, use the same directory for capture, intrinsics and extrinsics, then pass that session's result paths to the validation commands.
+
+## Independent touch validation
+
+1. Touch one fixed point with a rigid probe in at least four wrist orientations. Record each pose with `state --output`, then fit the probe TCP with `pivot --states`.
+2. Save a fresh synchronized checkerboard view with `capture --session data/touch_check --count 1`. Keep the board fixed and run `select-validation --frame data/touch_check/view-001` to pick three noncollinear corners.
+3. Touch the corners in order and record one state per touch. Pass the three files to `validate --states` and the probe fit to `--tcp`. The report records the maximum error against a default limit of 10 mm.
+
+Wrist `pivot` and `validate` default to the camera-side arm. Pass `--side left` or `--side right` for head validation or to use the opposite arm. Run `sp-vision-head <subcommand> --help` or `sp-vision-wrist <subcommand> --help` for arguments. The separate `sp-vision-capture` ROS 2 diagnostic saves a single image without synchronized joint state.
 
 ## Preparation references
 
-- [Calibration pattern generator](https://calib.io/zh/pages/camera-calibration-pattern-generator): generate, download and print your own board, then measure its square size and update the config.
+- Generate and download a printable board. [Calibration pattern generator](https://calib.io/zh/pages/camera-calibration-pattern-generator)
 - [TRON2 SDK development guide](https://www.limxdynamics.com/zh/documents/847884267345285120): development connections and SSH login password. Authorize your public key before using the wrist script's non-interactive login.
 - [TRON2 user manual](https://www.limxdynamics.com/zh/documents/844648486841487360): network setup and Wi-Fi password.
 - [Official TRON2 robot description](https://github.com/limxdynamics/tron2-robot-description): URDF/xacro and model resources including dual-arm/head variants. Select the actual hardware variant. Bundled solver snapshots do not automatically track upstream changes.
 
 ## Results and frames
 
-[Published head and wrist results](calibration_results/README.md) passed internal fit checks, but independent touch errors were **14.42 mm** for the head and **12.26 mm** for the wrist, exceeding the 10 mm limit. Re-solve and validate with the intended model before reuse.
+The [published results](calibration_results/README.md) cover the head and right wrist. The 2026-11-12 batch passed offline fitting and is awaiting independent touch validation. Use the workflow above to produce results for your left wrist.
 
 `T_A_B` maps B into A; translations use metres and joint angles use radians. For tabletop work, the physical-base origin is fixed **0.45 m above the tabletop**: `z_physical_base_world - z_tabletop_world = 0.45 m`. Resolve the physical-base frame rather than substituting the URDF root or wrist origin. Bundled models contain kinematics without meshes. An intrinsic/extrinsic `passed: true` does not establish independent touch acceptance.
 

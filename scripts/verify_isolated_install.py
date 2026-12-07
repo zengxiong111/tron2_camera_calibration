@@ -63,7 +63,8 @@ import sp_vision.calibration as head
 import sp_vision.calibration_wrist as wrist
 import sp_vision.capture_ros2_image
 package = importlib.resources.files("sp_vision")
-for name in ("head_config.example.json", "wrist_config.example.json", "assembly.urdf", "scene.xml"):
+wrists = {"right": "wrist_config.example.json", "left": "wrist_left_config.example.json"}
+for name in ("head_config.example.json", *wrists.values(), "assembly.urdf", "scene.xml"):
     path = package.joinpath("configs", name)
     if not path.is_file():
         raise RuntimeError(f"missing installed config/model resource: {path}")
@@ -76,13 +77,19 @@ for module in (head, wrist, sp_vision.capture_ros2_image):
 head_config = head.load_config(package.joinpath("configs", "head_config.example.json"))
 head_model = head.UrdfKinematics(head.config_path(head_config, head_config["robot"]["urdf"]))
 head_result = head.check_model_consistency(head_config, head_model, [[0.0, 0.0], [0.2, -0.1], [-0.2, 0.1]])
-wrist_config = wrist.load_config(package.joinpath("configs", "wrist_config.example.json"))
-wrist_model = wrist.common.UrdfKinematics(wrist.common.config_path(wrist_config, wrist_config["robot"]["urdf"]))
-wrist_result = wrist.check_model_consistency(wrist_config, wrist_model)
-if not head_result["passed"] or not wrist_result["passed"]:
-    raise RuntimeError("installed head/wrist model consistency check failed")
+if not head_result["passed"]:
+    raise RuntimeError("installed head model consistency check failed")
 print(f"PASS installed head URDF/MJCF kinematics consistency: max_error={head_result['maximum_error']:.3g}")
-print(f"PASS installed wrist URDF/MJCF kinematics consistency: translation={wrist_result['translation_m']:.3g}m rotation={wrist_result['rotation_deg']:.3g}deg")
+for side, name in wrists.items():
+    wrist_config = wrist.load_config(package.joinpath("configs", name))
+    if wrist.camera_side(wrist_config) != side:
+        raise RuntimeError(f"installed {side} wrist config selects the wrong side")
+    wrist_model = head.UrdfKinematics(head.config_path(wrist_config, wrist_config["robot"]["urdf"]))
+    wrist_result = wrist.check_model_consistency(wrist_config, wrist_model)
+    if not wrist_result["passed"]:
+        raise RuntimeError(f"installed {side} wrist model consistency check failed")
+    print(f"PASS installed {side} wrist URDF/MJCF kinematics consistency: "
+          f"translation={wrist_result['translation_m']:.3g}m rotation={wrist_result['rotation_deg']:.3g}deg")
 bridge_capture, bridge_config, ros_capture = head._import_capture_dependencies()
 print(f"PASS installed adapter imports: {bridge_capture.__module__}, {bridge_config.__module__}, {ros_capture.__module__}")
 '''
@@ -95,8 +102,8 @@ print(f"PASS installed adapter imports: {bridge_capture.__module__}, {bridge_con
         configs.mkdir(parents=True)
         site_probe = "import importlib.resources; print(importlib.resources.files('sp_vision'))"
         resource_root = Path(run([str(python), "-c", site_probe], cwd=work, env=clean_env).stdout.strip())
-        for name in ("head_config.example.json", "wrist_config.example.json", "robot_profile.example.json",
-                     "assembly.urdf", "scene.xml"):
+        for name in ("head_config.example.json", "wrist_config.example.json", "wrist_left_config.example.json",
+                     "robot_profile.example.json", "assembly.urdf", "scene.xml"):
             shutil.copy2(resource_root / "configs" / name, configs / name)
         test_files = sorted((ROOT / "sp_vision").glob("test_*.py"))
         for source_test in test_files:
