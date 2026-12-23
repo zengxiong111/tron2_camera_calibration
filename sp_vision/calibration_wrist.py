@@ -514,6 +514,8 @@ def parser() -> argparse.ArgumentParser:
     capture.add_argument("--session", type=Path)
     capture.add_argument("--count", type=int, default=40)
     capture.add_argument("--append", action="store_true")
+    capture.add_argument("--auto", action="store_true",
+                         help="automatically save settled, distinct checkerboard views over ROS 2 SSH")
     intrinsic = commands.add_parser("intrinsics")
     common.add_board_arguments(intrinsic)
     intrinsic.add_argument("--session", type=Path)
@@ -573,6 +575,13 @@ def main(argv=None) -> int:
     if args.command == "probe":
         probe_command(config, args.output)
     elif args.command == "capture":
+        if args.auto:
+            if __package__:
+                from .auto_capture import capture_wrist
+            else:
+                from auto_capture import capture_wrist
+            capture_wrist(config, args.session, args.count, args.append)
+            return 0
         capture_command(config, args.session, args.count, args.append)
     elif args.command == "intrinsics":
         return 0 if intrinsics_command(config, args.session, args.output) else 1

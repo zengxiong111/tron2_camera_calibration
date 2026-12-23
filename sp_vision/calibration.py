@@ -1413,6 +1413,8 @@ def build_parser():
     capture.add_argument("--session", type=Path, default=Path.cwd() / "data" / "head_camera_session")
     capture.add_argument("--count", type=int, default=40, help="views to capture in this run")
     capture.add_argument("--append", action="store_true", help="append views instead of replacing the session's views")
+    capture.add_argument("--auto", action="store_true",
+                         help="automatically save settled, distinct checkerboard views over ROS 2 SSH")
 
     intrinsics = commands.add_parser("intrinsics", help="fit camera intrinsics")
     add_board_arguments(intrinsics)
@@ -1475,6 +1477,13 @@ def main(argv=None):
     if args.command == "capture":
         if args.count <= 0:
             raise ValueError("--count must be positive")
+        if args.auto:
+            if __package__:
+                from .auto_capture import capture_head
+            else:
+                from auto_capture import capture_head
+            capture_head(config, args.session, args.count, args.append)
+            return 0
         capture_command(config, args.session, args.count, append=args.append)
         return 0
     if args.command == "intrinsics":
