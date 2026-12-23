@@ -65,3 +65,38 @@ Use a WebSocket bridge that exposes head RGB and named joint feedback. Press Spa
 ```
 
 Use `mock` for a synthetic preview or `replay --capture PATH` to recompute a saved overlay frame offline. The original tool comes from the deployment repository. [Upstream source and guide](https://github.com/AcSg999/tron2_deployment_on_dc/blob/c0d700a/docs/wrist-in-head-projection.md)
+
+## Three-camera check and export
+
+Set `head_fit`, `left_fit` and `right_fit` to the three fitted sessions and `robot_accid` to the local robot identifier. Use a new directory for each output. The bundle copies six passing results, records their hashes and preserves any fitted shoulder-roll correction. Keep the bundle local because it contains the identifier and original files.
+
+```bash
+sp-vision-export-bundle \
+  --head-config configs/head_config.json \
+  --left-config configs/wrist_left_config.json \
+  --right-config configs/wrist_config.json \
+  --head-session "$head_fit" --left-session "$left_fit" --right-session "$right_fit" \
+  --robot-accid "$robot_accid" --output-dir data/three-camera-bundle
+
+sp-vision-recheck \
+  --head-config configs/head_config.json \
+  --left-config configs/wrist_left_config.json \
+  --right-config configs/wrist_config.json \
+  --bundle data/three-camera-bundle/calibration_bundle.json \
+  --profile configs/robot_profile.json --pattern 7x10 --square-m 0.015 \
+  --output data/tri-check
+```
+
+Use your measured checkerboard dimensions or replace the checkerboard flags with `--board lab-aruco`. Keep the same fixed board visible in all three cameras. Live capture matches compressed ROS 2 color images and joint states by header timestamp over a single SSH connection. For offline checks, replace `--profile PATH` with `--capture DIR` for a previous check or `--views HEAD LEFT RIGHT` for individual view directories. Only add `--assume-static-board` if the board stayed fixed relative to the base between separate views.
+
+Read `tri-check.json` for per-camera PnP RMS, pairwise pose differences and cross-projection errors in both directions. Passing requires all three detections and all pairwise pose checks within their limits. This measures relative agreement. Use independent measurements to assess absolute accuracy.
+
+### Preview both wrists in the head image
+
+```bash
+python -m sp_vision.preview_wrist_in_head --bundle data/three-camera-bundle/calibration_bundle.json \
+  --head-config configs/head_config.json --left-config configs/wrist_left_config.json \
+  --right-config configs/wrist_config.json
+```
+
+The preview reads head RGB and joints over ROS 2 SSH. Press Space to freeze or resume, click a lens to freeze and measure pixel displacement, or right-click to clear. Toggle the saved offset with `c`, zero offset with `0` and axes with `a`. Press `s` to save and `q` to exit. Both projections use the same calibrated camera mounts. Only the joint offset changes.

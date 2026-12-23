@@ -24,6 +24,8 @@ In the profile's `camera` block, set the color and joint-state topics in `color_
 | `bridge` | Set `bridge_host` with its port and set `bridge_path`. If authentication is required, set the environment variable named by `token_env`. |
 | `ros` | Use local ROS 1 Noetic with `rospy`, `message_filters` and `sensor_msgs` available to the current Python environment. Set `ros_master_uri` and the workstation's reachable `ros_ip`. |
 
+For ROS 2 over SSH, configure public-key login to the camera host. Set `capture.host`, `capture.ros_setup`, `capture.ros_domain_id` and optionally `capture.ssh_identity_file` in the head config. This transport uses the configured topics and bypasses the bridge. If your joint names differ, set `capture.head_joint_names` in pitch, yaw order.
+
 Capture uses color and synchronized head joint state. The `state` command for touch validation also needs a working `tron2_env` and the actual controller's `robot.host` and `robot.port` in the profile.
 
 ## 2. Capture about 40 distinct head poses
@@ -38,6 +40,8 @@ touch_side=right
 calibrate capture --session "$fit" --count 40
 ```
 
+For live ROS 2 capture, use `calibrate capture --transport ros2-ssh --auto --session "$fit" --count 40` in place of the capture line above. Omit `--auto` to save manually.
+
 Keep the board fixed. Use the existing robot controls to vary both head yaw and pitch. Cover different angles and image positions, wait for each pose to settle, and keep the full board in focus and in frame. By default, both axes need at least 0.20 rad of travel.
 
 | Key | Action |
@@ -45,9 +49,10 @@ Keep the board fixed. Use the existing robot controls to vary both head yaw and 
 | `s` | Save a frame that passed the checks |
 | `f` | Flip corner ordering so `(0,0)` stays on the same physical corner |
 | `r` or Space | Acquire another frame |
+| `u` or Backspace | Undo the latest save from this run |
 | `q` or Esc | Quit |
 
-Each view saves `color.png`, `corners.png` and `frame.json`, starting at `view-001/`. The image and head timestamps must meet the stricter of the two configured sync limits, both 100 ms by default. The final six views are held out by default, so vary those views as well. A completed capture replaces old views in the session. Use `--append` to add views with the same fixed board, then rerun both fits.
+Each view saves `color.png`, `corners.png` and `frame.json`, starting at `view-001/`. The image and head timestamps must meet the stricter of the two configured sync limits, both 100 ms by default. The final six views are held out by default, so vary those views as well. Views persist on early exit. The first successful save backs up any previous session in a sibling directory. Use `--append` to add views with the same fixed board, then rerun both fits.
 
 ## 3. Fit and inspect the results
 
