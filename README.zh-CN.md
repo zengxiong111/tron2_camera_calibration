@@ -65,6 +65,19 @@ sp-vision-wrist --config "$wrist_config" extrinsics
 
 内参和外参都应显示 `passed: true`。左、右腕输出分别对应 `wrist_roll_L_Link`、`wrist_roll_R_Link`，且各自使用对应分辨率的内参。若指定 `--session`，采集、内参和外参命令使用同一目录，后续验证也显式引用该会话的结果。
 
+### 可选的自动采集
+
+在头部或腕部的采集命令后加 `--auto`，由操作者改变相机姿态，程序在停稳后自动保存不同视角。此模式通过 SSH 只读订阅 ROS 2 图像和关节反馈，不会发出运动指令。默认仍为手动采集。
+
+```bash
+sp-vision-head --config configs/head_config.json capture --auto --count 40
+sp-vision-wrist --config "$wrist_config" capture --auto --count 40
+```
+
+头部与腕部使用相同的 SSH 配置项。检查 `capture.host`（默认 `guest@10.192.1.4`）、`capture.ros_setup`、`capture.ros_domain_id` 和可选的 `capture.ssh_identity_file`。头部话题沿用 profile 的设置。若 ROS 2 关节名不同，在 `capture.head_joint_names` 中按 pitch、yaw 顺序填写。可选填 `capture.preview_intrinsics`，用同分辨率的内参辅助判定棋盘方向。
+
+关节在至少 0.6 秒内变化不超过 0.25°，且同步与棋盘检测通过后，保持 0.5 秒即可自动保存。下一帧需相对上次旋转至少 8°、平移至少 4 cm，或棋盘中心在画面中移动至少 60 像素。按 `f` 翻转并检查角点顺序，按 `s` 保存，按 `r` 恢复预览，按 `u` 撤销本轮最近一次保存。中途退出会保留旧视图并丢弃本轮未完成的替换数据。使用 `--append` 时逐帧追加。求解和验证命令不变。
+
 ## 选择一种验证方式
 
 | 方式 | 需要 | 判定依据 |

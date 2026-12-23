@@ -65,6 +65,19 @@ Wrist `probe` checks image and joint-state synchronization without a checkerboar
 
 Check that both fits report `passed: true`. Left and right wrist results use `wrist_roll_L_Link` and `wrist_roll_R_Link` respectively, with intrinsics matched to the camera's image resolution. If you set `--session`, use the same directory for capture, intrinsics and extrinsics, then pass that session's result paths to the validation commands.
 
+### Optional automatic capture
+
+Add `--auto` to either capture command to save distinct, settled views as you reposition the camera. The operator controls the robot. Both cameras use read-only ROS 2 over SSH in this mode. Manual capture remains the default.
+
+```bash
+sp-vision-head --config configs/head_config.json capture --auto --count 40
+sp-vision-wrist --config "$wrist_config" capture --auto --count 40
+```
+
+Use the wrist SSH settings for the head as well. Check `capture.host` (default `guest@10.192.1.4`), `capture.ros_setup`, `capture.ros_domain_id` and the optional `capture.ssh_identity_file`. The head reads topics from its profile. Set `capture.head_joint_names` in pitch, yaw order if the ROS 2 names differ. An optional `capture.preview_intrinsics` path supplies matching intrinsics for checkerboard orientation.
+
+Hold each pose still. Automatic saving requires synchronized feedback, an accepted checkerboard and 0.6 s of joint motion within 0.25°. After the first save, change the camera pose by at least 8° or 4 cm, or move the board center by 60 pixels in the image. The conditions must hold for 0.5 s. Press `f` to review reversed corners, `s` to save, `r` to resume or `u` to undo the last save from this run. Quitting early preserves previous views and discards incomplete replacement runs. With `--append`, each new view is kept immediately. Use the same fitting and validation commands as above.
+
 ## Choose a validation method
 
 | Method | Requires | Pass criteria |
