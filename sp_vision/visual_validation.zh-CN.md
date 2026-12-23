@@ -65,3 +65,38 @@ sp-vision-wrist --config "$wrist_config" capture --session "$check/wrist" --coun
 ```
 
 `mock` 可生成合成预览，`replay --capture 路径` 可复算已保存的叠加帧，两者均可离线运行。原始工具由部署仓库提供。[上游源码与说明](https://github.com/AcSg999/tron2_deployment_on_dc/blob/c0d700a/docs/wrist-in-head-projection.zh-CN.md)
+
+## 三相机快检和打包
+
+`sp-vision-export-bundle` 打包已有通过验收的结果。它复制并记录六份源文件的校验和，保留已经拟合的 `joint_compensation`。`sp-vision-recheck` 报告每路棋盘 PnP 重投影 RMS、三对相机的相对位姿差和双向交叉重投影误差。相对几何通过需要三路均检测通过，并满足现有位姿残差限值。真机快检在一条 SSH 会话中订阅三路 ROS 2 压缩彩色图像与关节反馈，以消息头时间戳同步。
+
+将 `head_fit`、`left_fit`、`right_fit` 设为对应的求解目录，`robot_accid` 设为本机标识。打包和复验各用一个新目录。标定包包含设备标识和源文件，请保存在本地。
+
+```bash
+sp-vision-export-bundle \
+  --head-config configs/head_config.json \
+  --left-config configs/wrist_left_config.json \
+  --right-config configs/wrist_config.json \
+  --head-session "$head_fit" --left-session "$left_fit" --right-session "$right_fit" \
+  --robot-accid "$robot_accid" --output-dir data/three-camera-bundle
+
+sp-vision-recheck \
+  --head-config configs/head_config.json \
+  --left-config configs/wrist_left_config.json \
+  --right-config configs/wrist_config.json \
+  --bundle data/three-camera-bundle/calibration_bundle.json \
+  --profile configs/robot_profile.json --pattern 7x10 --square-m 0.015 \
+  --output data/tri-check
+```
+
+让三路看清同一块固定棋盘。把示例棋盘规格换成实测尺寸。已有快检用 `--capture` 回放；单独保存的三路视图可用 `--views HEAD LEFT RIGHT` 检查，确认采集期间棋盘在基座坐标下固定，才用 `--assume-static-board` 开启跨相机误差验收。单帧重投影与跨相机一致性仍需多姿态或独立测量补充，才能评估绝对位置误差。
+
+### 同时预览双腕投影
+
+```bash
+python -m sp_vision.preview_wrist_in_head --bundle data/three-camera-bundle/calibration_bundle.json \
+  --head-config configs/head_config.json --left-config configs/wrist_left_config.json \
+  --right-config configs/wrist_config.json
+```
+
+该命令从头部相机的 ROS 2 SSH 流读取图像和关节。按空格冻结或恢复，点击镜头中心可冻结并查看像素偏差，右键清除。按 `c` 和 `0` 分别切换应用补偿和零偏移的投影，按 `a` 切换坐标轴，按 `s` 保存，按 `q` 退出。两种投影固定使用同一套已标定的安装外参，只改变关节补偿。

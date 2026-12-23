@@ -8,21 +8,27 @@ JSON plus images from disk.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import re
-import shutil
 import sys
-import tempfile
 import time
 import xml.etree.ElementTree as ET
+
+os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
 
 import cv2
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
+
+if __package__:
+    from . import marker_board
+else:
+    import marker_board
 
 
 SCHEMA_VERSION = 1
@@ -60,11 +66,7 @@ def load_config(path: Path):
     config = read_json(path)
     if config.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"unsupported config schema_version in {path}")
-    board = config.get("board", {})
-    columns, rows = int(board.get("columns", 0)), int(board.get("rows", 0))
-    square_m = float(board.get("square_m", 0))
-    if columns < 3 or rows < 3 or not np.isfinite(square_m) or square_m <= 0:
-        raise ValueError("board requires columns/rows >= 3 and positive square_m")
+    board_pattern(config)
     config["_path"] = path
     return config
 
@@ -72,6 +74,17 @@ def load_config(path: Path):
 def apply_board_arguments(config, args) -> None:
     pattern = getattr(args, "pattern", None)
     square_m = getattr(args, "square_m", None)
+    marker_size = getattr(args, "marker_size_mm", None)
+    marker_gap = getattr(args, "marker_gap_mm", None)
+    if getattr(args, "board", None) == "lab-aruco":
+        if pattern is not None or square_m is not None:
+            raise ValueError("--board lab-aruco cannot use checkerboard dimensions")
+        config["board"] = marker_board.lab_board(marker_size, marker_gap)
+        return
+    if marker_size is not None or marker_gap is not None:
+        raise ValueError("marker dimensions require --board lab-aruco")
+    if marker_board.is_marker_board(config["board"]) and (pattern is not None or square_m is not None):
+        raise ValueError("checkerboard dimensions cannot override an ArUco grid")
     if pattern is not None:
         parts = pattern.lower().split("x")
         if len(parts) != 2:
@@ -90,19 +103,36 @@ def apply_board_arguments(config, args) -> None:
         config["board"]["square_m"] = float(square_m)
 
 
+def board_pattern(config) -> dict:
+    board = config.get("board", {})
+    if marker_board.is_marker_board(board):
+        return marker_board.marker_pattern(board)
+    if board.get("type", "checkerboard") != "checkerboard":
+        raise ValueError(f"unsupported calibration board type {board['type']!r}")
+    columns, rows = int(board.get("columns", 0)), int(board.get("rows", 0))
+    square_m = float(board.get("square_m", 0))
+    if columns < 3 or rows < 3 or not np.isfinite(square_m) or square_m <= 0:
+        raise ValueError("board requires columns/rows >= 3 and positive square_m")
+    return {"columns": columns, "rows": rows, "square_m": square_m}
+
+
+def check_board_pattern(config, actual, source: str) -> None:
+    expected = board_pattern(config)
+    try:
+        normalized = board_pattern({"board": actual}) if isinstance(actual, dict) else {}
+    except (TypeError, ValueError):
+        normalized = {}
+    if expected.keys() == normalized.keys() and all(
+        math.isclose(value, normalized[key], rel_tol=0, abs_tol=1e-12)
+        if isinstance(value, float) else value == normalized[key]
+        for key, value in expected.items()
+    ):
+        return
+    raise ValueError(f"board arguments do not match {source}: requested {expected}, {source} has {actual}")
+
+
 def check_intrinsics_pattern(config, intrinsics) -> None:
-    expected = {
-        "columns": int(config["board"]["columns"]),
-        "rows": int(config["board"]["rows"]),
-        "square_m": float(config["board"]["square_m"]),
-    }
-    actual = intrinsics.get("pattern")
-    if actual is None or int(actual.get("columns", -1)) != expected["columns"] \
-            or int(actual.get("rows", -1)) != expected["rows"] \
-            or not math.isclose(float(actual.get("square_m", -1)), expected["square_m"], rel_tol=0, abs_tol=1e-12):
-        raise ValueError(
-            f"checkerboard arguments do not match intrinsics: requested {expected}, intrinsics has {actual}"
-        )
+    check_board_pattern(config, intrinsics.get("pattern"), "intrinsics")
 
 
 def config_path(config, value) -> Path:
@@ -393,6 +423,8 @@ def wrist_matrix(config, kinematics: UrdfKinematics, arm_q14, side: str) -> np.n
 
 def board_points(config) -> np.ndarray:
     board = config["board"]
+    if marker_board.is_marker_board(board):
+        return marker_board.board_points(board)
     columns, rows, square = int(board["columns"]), int(board["rows"]), float(board["square_m"])
     return np.array(
         [[column * square, row * square, 0.0] for row in range(rows) for column in range(columns)],
@@ -400,10 +432,15 @@ def board_points(config) -> np.ndarray:
     )
 
 
+def matched_board_points(config, metrics) -> np.ndarray:
+    points = board_points(config)
+    if marker_board.is_marker_board(config["board"]):
+        return points[metrics["point_indices"]]
+    return points
+
+
 def detection_quality(image: np.ndarray, corners: np.ndarray, config) -> dict:
-    height, width = image.shape[:2]
     board = config["board"]
-    quality = config.get("quality", {})
     columns, rows = int(board["columns"]), int(board["rows"])
     points = corners.reshape(rows, columns, 2)
     crosses = []
@@ -418,6 +455,12 @@ def detection_quality(image: np.ndarray, corners: np.ndarray, config) -> dict:
         and np.min(np.abs(crosses)) > 0.25
         and (np.all(crosses > 0) or np.all(crosses < 0))
     )
+    return _image_detection_quality(image, corners, config, topology_ok)
+
+
+def _image_detection_quality(image, corners, config, topology_ok):
+    height, width = image.shape[:2]
+    quality = config.get("quality", {})
     hull = cv2.convexHull(corners.astype(np.float32))
     coverage = float(abs(cv2.contourArea(hull)) / (width * height))
     margin = float(
@@ -450,6 +493,21 @@ def detect_board(image: np.ndarray, config, flip_180: bool = False):
         raise ValueError("empty image")
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     board = config["board"]
+    if marker_board.is_marker_board(board):
+        if flip_180:
+            raise ValueError("ArUco grid corner order is determined by its marker IDs")
+        corners, indices, ids = marker_board.detect(gray, board)
+        if corners is None:
+            return None, {"accepted": False, "detected": False, "reason": "no unique board markers detected"}
+        topology_ok = all(
+            cv2.isContourConvex(tag) and cv2.contourArea(tag, oriented=True) > 0.25
+            for tag in corners.reshape(-1, 4, 2)
+        )
+        metrics = _image_detection_quality(gray, corners, config, topology_ok)
+        metrics.update(detected=True, corner_count=len(corners), marker_ids=ids, point_indices=indices)
+        if len(ids) < 3:
+            metrics.update(accepted=False, reason="need at least three board markers")
+        return corners, metrics
     pattern = (int(board["columns"]), int(board["rows"]))
     flags = cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY
     found, raw = cv2.findChessboardCornersSB(gray, pattern, flags=flags)
@@ -467,10 +525,30 @@ def detect_board(image: np.ndarray, config, flip_180: bool = False):
     return corners, metrics
 
 
-def draw_detection(image: np.ndarray, corners, config, metrics, detailed=False) -> np.ndarray:
+def detection_summary(config, metrics) -> str:
+    status = "ACCEPT" if metrics.get("accepted") else "REJECT"
+    if marker_board.is_marker_board(config["board"]):
+        detail = f"tags={len(metrics.get('marker_ids', []))}"
+    else:
+        detail = f"corner order reversed={metrics.get('flip_180', False)}"
+    return (
+        f"{status} corners={metrics.get('corner_count', 0)} "
+        f"area={metrics.get('board_area_ratio', 0):.3f} "
+        f"sharp={metrics.get('laplacian_variance', 0):.0f} {detail}"
+    )
+
+
+def draw_detection(
+    image: np.ndarray, corners, config, metrics, detailed=False, *, show_summary=True
+) -> np.ndarray:
     drawing = image.copy()
+    is_marker_grid = marker_board.is_marker_board(config["board"])
     columns, rows = int(config["board"]["columns"]), int(config["board"]["rows"])
-    if corners is not None:
+    if corners is not None and is_marker_grid:
+        tags = [tag.reshape(1, 4, 2) for tag in corners.reshape(-1, 4, 2)]
+        ids = np.asarray(metrics["marker_ids"], dtype=np.int32).reshape(-1, 1)
+        cv2.aruco.drawDetectedMarkers(drawing, tags, ids)
+    elif corners is not None:
         grid = corners.reshape(rows, columns, 2)
         for row in range(rows):
             hue = int(179 * row / max(rows - 1, 1))
@@ -505,17 +583,12 @@ def draw_detection(image: np.ndarray, corners, config, metrics, detailed=False) 
                 1,
                 cv2.LINE_AA,
             )
-    status = "ACCEPT" if metrics.get("accepted") else "REJECT"
-    summary = (
-        f"{status} corners={metrics.get('corner_count', 0)} "
-        f"area={metrics.get('board_area_ratio', 0):.3f} "
-        f"sharp={metrics.get('laplacian_variance', 0):.0f} "
-        f"flip180={metrics.get('flip_180', False)}"
-    )
+    if not show_summary:
+        return drawing
     cv2.rectangle(drawing, (0, 0), (drawing.shape[1], 30), (0, 0, 0), -1)
     cv2.putText(
         drawing,
-        summary,
+        detection_summary(config, metrics),
         (8, 21),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.52,
@@ -530,12 +603,28 @@ def enumerate_views(session: Path):
     return [path for path in sorted(Path(session).glob("view-*")) if (path / "color.png").is_file()]
 
 
+def _check_frame_pattern(config, frame, path) -> None:
+    saved = frame.get("pattern")
+    if isinstance(saved, dict) and (
+        marker_board.is_marker_board(config["board"]) or marker_board.is_marker_board(saved)
+    ):
+        check_board_pattern(config, saved, str(path))
+
+
+def check_capture_patterns(config, paths) -> None:
+    for path in paths:
+        frame_path = path / "frame.json"
+        if frame_path.is_file():
+            _check_frame_pattern(config, read_json(frame_path), frame_path)
+
+
 def load_view(path: Path, config):
     image = cv2.imread(str(path / "color.png"), cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError(f"cannot read {path / 'color.png'}")
     frame_path = path / "frame.json"
     frame = read_json(frame_path) if frame_path.is_file() else {}
+    _check_frame_pattern(config, frame, frame_path)
     flip = bool(frame.get("corner_order_reversed_180", False))
     corners, metrics = detect_board(image, config, flip)
     return image, frame, corners, metrics
@@ -581,7 +670,7 @@ def _import_capture_dependencies():
 
 
 def open_camera(config):
-    """Open color and head feedback; checkerboard calibration does not use depth."""
+    """Open the color stream and head feedback for calibration."""
     capture_config = config.get("capture", {})
     profile_path = config_path(config, capture_config["profile"])
     profile = read_json(profile_path)
@@ -611,41 +700,31 @@ def open_camera(config):
     return driver_type(options_type(**options)), camera
 
 
-def _replace_capture_views(session: Path, staged: Path) -> None:
-    """Replace numbered views after a complete capture, restoring them on failure."""
-    backup = staged.parent / "previous"
-    backup.mkdir()
-    previous = [path for path in session.iterdir()
-                if path.is_dir() and re.fullmatch(r"view-\d+", path.name)]
-    installed = []
-    try:
-        for path in previous:
-            path.replace(backup / path.name)
-        for path in sorted(staged.iterdir()):
-            destination = session / path.name
-            path.replace(destination)
-            installed.append(destination)
-    except OSError:
-        for path in installed:
-            path.replace(staged / path.name)
-        for path in backup.iterdir():
-            path.replace(session / path.name)
-        raise
+def _head_ros2_module():
+    if __package__:
+        from . import capture_head_ros2
+    else:
+        import capture_head_ros2
+    return capture_head_ros2
 
 
 def capture_command(config, session: Path, count: int, append: bool = False) -> None:
-    session = Path(session)
-    session.mkdir(parents=True, exist_ok=True)
-    existing = enumerate_views(session) if append else []
-    next_index = max([int(path.name.split("-")[-1]) for path in existing] or [0]) + 1
-    with tempfile.TemporaryDirectory(prefix=f".{session.name}-capture-", dir=session.parent) as temporary:
-        staged = Path(temporary) / "new"
-        staged.mkdir()
+    """Capture using the configured ROS 1 or WebSocket profile."""
+    if __package__:
+        from .capture_session import CaptureSession
+    else:
+        from capture_session import CaptureSession
+
+    if count < 1:
+        raise ValueError("--count must be positive")
+    pattern = board_pattern(config)
+    can_flip = not marker_board.is_marker_board(pattern)
+    with CaptureSession(config, session, append=append) as storage:
         driver, camera_config = open_camera(config)
-        print("Keys: s=save accepted sample, r/space=recapture, f=flip corner order 180 deg, q=quit")
-        saved = 0
+        print("Keys: s=save, r/space=recapture, u=undo, q=quit"
+              + (", f=flip corner order 180 deg" if can_flip else ""))
         try:
-            while saved < count:
+            while len(storage.saved) < count:
                 rgb, sync = driver.capture()
                 image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
                 flip = False
@@ -655,58 +734,34 @@ def capture_command(config, session: Path, count: int, append: bool = False) -> 
                         "schema_version": SCHEMA_VERSION,
                         "timestamp_s": time.time(),
                         "camera_id": camera_config.get("identity"),
-                        "width": int(image.shape[1]),
-                        "height": int(image.shape[0]),
-                        "head_q2": sync.get("head_pitch_yaw"),
-                        "sensor_sync": sync,
-                        "corner_order_reversed_180": flip,
-                        "pattern": {
-                            "columns": int(config["board"]["columns"]),
-                            "rows": int(config["board"]["rows"]),
-                            "square_m": float(config["board"]["square_m"]),
-                        },
-                        "detection": metrics,
+                        "width": image.shape[1], "height": image.shape[0],
+                        "head_q2": sync.get("head_pitch_yaw"), "sensor_sync": sync,
+                        "corner_order_reversed_180": flip, "pattern": pattern, "detection": metrics,
                     }
                     try:
                         check_frame_sync(frame, config)
                     except ValueError as error:
-                        metrics = dict(metrics)
-                        metrics["accepted"] = False
-                        metrics["sync_error"] = str(error)
-                        frame["detection"] = metrics
+                        metrics.update(accepted=False, sync_error=str(error))
                     drawing = draw_detection(image, corners, config, metrics)
                     cv2.imshow("sp_vision calibration capture", drawing)
                     key = cv2.waitKey(0) & 0xFF
                     if key in (ord("q"), 27):
                         return
-                    if key == ord("f") and corners is not None:
+                    if key == ord("f") and can_flip and corners is not None:
                         flip = not flip
+                        continue
+                    if key in (ord("u"), 8, 127):
+                        storage.undo()
                         continue
                     if key == ord("s"):
                         if not metrics.get("accepted"):
                             print(f"Rejected: {metrics}")
                             continue
-                        output = (session if append else staged) / f"view-{next_index:03d}"
-                        output.mkdir()
-                        if not cv2.imwrite(str(output / "color.png"), image):
-                            raise OSError(f"cannot write {output / 'color.png'}")
-                        write_json(output / "frame.json", frame)
-                        cv2.imwrite(str(output / "corners.png"), drawing)
-                        print(
-                            f"Saved {output.name}: head_q2={frame['head_q2']} "
-                            f"area={metrics['board_area_ratio']:.3f}"
-                        )
-                        next_index += 1
-                        saved += 1
-                        break
-                    # r, space, Enter, and every unhandled key recapture without saving.
+                        print(f"Saved {storage.save(image, frame, drawing)}")
                     break
         finally:
             driver.close()
             cv2.destroyAllWindows()
-        if not append:
-            _replace_capture_views(session, staged)
-            print("Replaced previous view-* images; rerun intrinsics and extrinsics for this session.")
 
 
 def _camera_fit(object_sets, image_sets, size):
@@ -748,22 +803,20 @@ def intrinsics_command(config, session: Path, output: Path):
         raise ValueError(f"need at least {minimum + holdout_count} views, found {len(views)}")
     split = len(views) - holdout_count
     training_paths, holdout_paths = views[:split], views[split:]
-    object_template = board_points(config)
     accepted = []
     rejected = []
     image_size = None
     diagnostics = Path(session) / "diagnostics" / "intrinsics"
     diagnostics.mkdir(parents=True, exist_ok=True)
     for path in views:
-        image, frame, corners, metrics = load_view(path, config)
+        image, _, corners, metrics = load_view(path, config)
         if image_size is None:
             image_size = (image.shape[1], image.shape[0])
         elif image_size != (image.shape[1], image.shape[0]):
             raise ValueError("all calibration images must have identical dimensions")
         cv2.imwrite(str(diagnostics / f"{path.name}.png"), draw_detection(image, corners, config, metrics))
-        item = {"name": path.name, "path": path, "corners": corners, "metrics": metrics, "frame": frame}
         if path in training_paths and corners is not None and metrics.get("accepted"):
-            accepted.append(item)
+            accepted.append({"name": path.name, "corners": corners, "objects": matched_board_points(config, metrics)})
         elif path in training_paths:
             rejected.append({"view": path.name, "reason": "corner detection quality", "metrics": metrics})
     if len(accepted) < minimum:
@@ -771,7 +824,7 @@ def intrinsics_command(config, session: Path, output: Path):
     threshold = float(config.get("quality", {}).get("max_intrinsic_view_rms_px", 1.5))
     while True:
         fit = _camera_fit(
-            [object_template.copy() for _ in accepted],
+            [item["objects"] for item in accepted],
             [item["corners"] for item in accepted],
             image_size,
         )
@@ -797,11 +850,7 @@ def intrinsics_command(config, session: Path, output: Path):
         "kind": "sp_vision_intrinsics",
         "passed": passed,
         "image_size": list(image_size),
-        "pattern": {
-            "columns": int(config["board"]["columns"]),
-            "rows": int(config["board"]["rows"]),
-            "square_m": float(config["board"]["square_m"]),
-        },
+        "pattern": board_pattern(config),
         "camera_matrix": fit["camera_matrix"],
         "distortion": fit["distortion"],
         "rms_px": fit["rms"],
@@ -813,7 +862,9 @@ def intrinsics_command(config, session: Path, output: Path):
         "holdout_views": [path.name for path in holdout_paths],
         "rejected_views": rejected,
         "radial_monotonicity": monotonic,
-        "detector": "cv2.findChessboardCornersSB(NORMALIZE_IMAGE|EXHAUSTIVE|ACCURACY)",
+        "detector": ("cv2.aruco.ArucoDetector(CORNER_REFINE_SUBPIX)"
+                     if marker_board.is_marker_board(config["board"])
+                     else "cv2.findChessboardCornersSB(NORMALIZE_IMAGE|EXHAUSTIVE|ACCURACY)"),
     }
     write_json(output, result)
     print(json.dumps({"output": str(output), "passed": passed, "rms_px": fit["rms"], "views": len(accepted)}, indent=2))
@@ -951,16 +1002,16 @@ def solve_handeye(A, Y, rotation_weight=0.1):
 def _pose_records(config, session, names, intrinsics, kinematics):
     camera = np.asarray(intrinsics["camera_matrix"], dtype=float)
     distortion = np.asarray(intrinsics["distortion"], dtype=float)
-    objects = board_points(config)
     threshold = float(config.get("quality", {}).get("max_pnp_rms_px", 1.5))
     records, rejected = [], []
     for name in names:
         path = Path(session) / name
-        image, frame, corners, metrics = load_view(path, config)
+        _, frame, corners, metrics = load_view(path, config)
         try:
             if corners is None or not metrics.get("accepted"):
                 raise ValueError("corner detection quality failed")
             check_frame_sync(frame, config)
+            objects = matched_board_points(config, metrics)
             target_to_camera, pnp_rms = solve_pnp(corners, camera, distortion, objects)
             if pnp_rms > threshold:
                 raise ValueError(f"PnP RMS {pnp_rms:.3f} px exceeds {threshold:.3f} px")
@@ -979,27 +1030,30 @@ def _pose_records(config, session, names, intrinsics, kinematics):
 
 
 def extrinsics_command(config, session: Path, intrinsics_path: Path, output: Path):
-    intrinsics = read_json(intrinsics_path)
+    intrinsic_bytes = Path(intrinsics_path).read_bytes()
+    intrinsics = json.loads(intrinsic_bytes)
     if not intrinsics.get("passed"):
         raise ValueError("intrinsics result has not passed its quality gates")
     check_intrinsics_pattern(config, intrinsics)
+    train_names, holdout_names = intrinsics["training_views"], intrinsics.get("holdout_views", [])
+    if (len(set(train_names)) != len(train_names) or len(set(holdout_names)) != len(holdout_names) or
+            set(train_names).intersection(holdout_names)):
+        raise ValueError("training and holdout views must be unique and disjoint")
     kinematics = robot_kinematics(config)
-    training, rejected = _pose_records(
-        config, session, intrinsics["training_views"], intrinsics, kinematics
-    )
-    minimum = int(config.get("quality", {}).get("min_extrinsic_views", 12))
+    quality = config.get("quality", {})
+    training, rejected = _pose_records(config, session, train_names, intrinsics, kinematics)
+    minimum = int(quality.get("min_extrinsic_views", 12))
     if len(training) < minimum:
         raise ValueError(f"only {len(training)} extrinsic views passed; require {minimum}: {rejected}")
-    heads = np.asarray([item["head_q2"] for item in training], dtype=float)
-    spans = np.ptp(heads, axis=0)
-    required_span = float(config.get("quality", {}).get("min_head_span_rad", 0.20))
-    if np.any(spans < required_span):
-        raise ValueError(f"insufficient head excitation: spans={spans.tolist()}, require each >= {required_span}")
-    model_consistency = check_model_consistency(
-        config,
-        kinematics,
-        [training[0]["head_q2"], training[len(training) // 2]["head_q2"], training[-1]["head_q2"]],
-    )
+    required_span = float(quality.get("min_head_span_rad", 0.20))
+
+    def excitation(records):
+        spans = np.ptp(np.asarray([item["head_q2"] for item in records], dtype=float), axis=0)
+        if np.any(spans < required_span):
+            raise ValueError(f"insufficient head excitation: spans={spans.tolist()}, require each >= {required_span}")
+        return spans
+
+    spans = excitation(training)
     A = [item["pitch_to_base"] for item in training]
     Y = [item["target_to_camera"] for item in training]
     rotation_weight = float(config.get("quality", {}).get("rotation_weight_m_per_rad", 0.1))
@@ -1022,13 +1076,17 @@ def extrinsics_command(config, session: Path, intrinsics_path: Path, output: Pat
             if index not in keep
         ]
         training = [training[index] for index in keep]
+        spans = excitation(training)
         A = [item["pitch_to_base"] for item in training]
         Y = [item["target_to_camera"] for item in training]
         x_value, z_value, solver = solve_handeye(A, Y, rotation_weight)
         residuals = board_residuals(A, x_value, Y, z_value)
-    holdout, holdout_rejected = _pose_records(
-        config, session, intrinsics.get("holdout_views", []), intrinsics, kinematics
+    model_consistency = check_model_consistency(
+        config,
+        kinematics,
+        [training[0]["head_q2"], training[len(training) // 2]["head_q2"], training[-1]["head_q2"]],
     )
+    holdout, holdout_rejected = _pose_records(config, session, holdout_names, intrinsics, kinematics)
     holdout_residuals = board_residuals(
         [item["pitch_to_base"] for item in holdout],
         x_value,
@@ -1043,14 +1101,12 @@ def extrinsics_command(config, session: Path, intrinsics_path: Path, output: Pat
         {"view": item["name"], "pnp_rms_px": item["pnp_rms_px"], **error}
         for item, error in zip(holdout, holdout_residuals)
     ]
-    passed = bool(
-        training_report
-        and max(item["translation_m"] for item in training_report) <= max_translation
-        and max(item["rotation_rad"] for item in training_report) <= max_rotation
-        and holdout_report
-        and max(item["translation_m"] for item in holdout_report) <= max_translation
-        and max(item["rotation_rad"] for item in holdout_report) <= max_rotation
-    )
+    expected_holdout = max(1, int(quality.get("holdout_count", 6)))
+    holdout_complete = len(holdout_report) == len(holdout_names) >= expected_holdout and not holdout_rejected
+    passed = bool(solver["optimizer_success"] and holdout_complete and all(
+        item["translation_m"] <= max_translation and item["rotation_rad"] <= max_rotation
+        for item in training_report + holdout_report
+    ))
     nominal = nominal_camera_matrix(config, kinematics)
     nominal_delta = invert(nominal) @ x_value
     result = {
@@ -1058,6 +1114,8 @@ def extrinsics_command(config, session: Path, intrinsics_path: Path, output: Pat
         "kind": "sp_vision_pitch_camera_extrinsics",
         "passed": passed,
         "frame_convention": "T_A_B maps coordinates from frame B into frame A",
+        "pattern": board_pattern(config),
+        "intrinsics_sha256": hashlib.sha256(intrinsic_bytes).hexdigest(),
         "T_pitch_camera": x_value,
         "nominal_T_pitch_camera": nominal,
         "calibrated_from_nominal": {
@@ -1070,6 +1128,7 @@ def extrinsics_command(config, session: Path, intrinsics_path: Path, output: Pat
         "pitch_link": config["robot"]["pitch_link"],
         "training": training_report,
         "holdout": holdout_report,
+        "holdout_complete": holdout_complete,
         "rejected": rejected + holdout_rejected,
         "outliers": outliers,
         "head_span_rad": spans,
@@ -1086,8 +1145,9 @@ def extrinsics_command(config, session: Path, intrinsics_path: Path, output: Pat
         "passed": passed,
         "views": len(training_report),
         "holdout_views": len(holdout_report),
+        "holdout_complete": holdout_complete,
         "max_training_mm": 1000 * max(item["translation_m"] for item in training_report),
-        "max_holdout_mm": 1000 * max([item["translation_m"] for item in holdout_report] or [float("inf")]),
+        "max_holdout_mm": 1000 * max(item["translation_m"] for item in holdout_report) if holdout_report else None,
     }
     print(json.dumps(summary, indent=2))
     return passed
@@ -1205,6 +1265,8 @@ def reused_corner_indices(config, selection_path):
 
 def select_validation_command(config, frame_dir, intrinsics_path, extrinsics_path, output, specified,
                               reuse_selection=None):
+    if marker_board.is_marker_board(config["board"]):
+        raise ValueError("select-validation expects a checkerboard; use board-check for an ArUco grid")
     if specified and reuse_selection:
         raise ValueError("choose either --corner or --reuse-selection")
     intrinsics, extrinsics = read_json(intrinsics_path), read_json(extrinsics_path)
@@ -1408,11 +1470,16 @@ def build_parser():
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    capture = commands.add_parser("capture", help="capture accepted moving-head checkerboard samples")
+    capture = commands.add_parser("capture", help="capture accepted moving-head calibration samples")
     add_board_arguments(capture)
     capture.add_argument("--session", type=Path, default=Path.cwd() / "data" / "head_camera_session")
     capture.add_argument("--count", type=int, default=40, help="views to capture in this run")
-    capture.add_argument("--append", action="store_true", help="append views instead of replacing the session's views")
+    capture.add_argument("--append", action="store_true", help="continue an existing session")
+    capture.add_argument("--transport", choices=("profile", "ros2-ssh"),
+                         help="live ROS 2 SSH preview or the configured legacy profile")
+    capture.add_argument("--auto", action="store_true", help="capture settled, distinct ROS 2 poses hands-free")
+    capture.add_argument("--preview-intrinsics", type=Path, help="optional matching RGB intrinsics for corner orientation")
+    _head_ros2_module().add_ssh_arguments(capture)
 
     intrinsics = commands.add_parser("intrinsics", help="fit camera intrinsics")
     add_board_arguments(intrinsics)
@@ -1457,6 +1524,11 @@ def build_parser():
 
 
 def add_board_arguments(parser):
+    parser.add_argument("--board", choices=("lab-aruco",), help="use the lab's ArUco marker grid")
+    parser.add_argument("--marker-size-mm", type=float,
+                        help=f"outer black marker side in millimetres (lab default {marker_board.LAB_MARKER_LENGTH_MM:g})")
+    parser.add_argument("--marker-gap-mm", type=float,
+                        help=f"gap between black marker edges in millimetres (lab default {marker_board.LAB_MARKER_GAP_MM:g})")
     parser.add_argument(
         "--pattern",
         help="inner corners as COLSxROWS; overrides board values in JSON, for example 7x10",
@@ -1475,7 +1547,15 @@ def main(argv=None):
     if args.command == "capture":
         if args.count <= 0:
             raise ValueError("--count must be positive")
-        capture_command(config, args.session, args.count, append=args.append)
+        ssh_options = (args.auto, args.host, args.ssh_key, args.ros_setup,
+                       args.ros_domain_id is not None, args.color_topic, args.joint_topic, args.preview_intrinsics)
+        transport = args.transport or ("ros2-ssh" if any(ssh_options) else "profile")
+        if transport == "ros2-ssh":
+            _head_ros2_module().capture_command(config, args)
+        else:
+            if any(ssh_options):
+                raise ValueError("automatic capture and SSH options require --transport ros2-ssh")
+            capture_command(config, args.session, args.count, append=args.append)
         return 0
     if args.command == "intrinsics":
         return 0 if intrinsics_command(config, args.session, args.output) else 1

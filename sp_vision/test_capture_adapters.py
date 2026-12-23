@@ -277,34 +277,25 @@ def test_standalone_ros_capture_uses_configured_remote_setup_and_domain(monkeypa
 @pytest.mark.parametrize("use_identity", [False, True])
 @pytest.mark.parametrize("side,letter", [("right", "R"), ("left", "L")])
 def test_wrist_remote_capture_uses_ros_setup_from_settings(tmp_path, monkeypatch, use_identity, side, letter):
-    image = np.zeros((4, 5, 3), dtype=np.uint8)
-    ok, encoded = cv2.imencode(".jpg", image)
-    assert ok
-    result_payload = {
-        "image_b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
-        "image_stamp_ns": 1_000_000_000,
-        "joint_stamp_ns": 1_000_000_000,
-        "frame_id": f"{side}_color_optical_frame",
-        "joints": {},
-    }
     captured = {}
+    stream = object()
 
-    def fake_run(command, **kwargs):
-        captured["command"] = command
-        captured["script"] = kwargs["input"].decode()
-        return SimpleNamespace(returncode=0, stdout=json.dumps(result_payload).encode(), stderr=b"")
+    def construct(host, topic, **kwargs):
+        captured.update(host=host, topic=topic, **kwargs)
+        return stream
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    def acquire(source, *, stationary):
+        assert source is stream and not stationary
+        return np.zeros((4, 5, 3), dtype=np.uint8), {"frame_id": f"{side}_color_optical_frame"}
+
+    monkeypatch.setattr(calibration_wrist, "SshCaptureStream", construct)
+    monkeypatch.setattr(calibration_wrist, "capture_once", acquire)
     settings = {
-        "color_topic": f"/camera/{side}/color/image_resized/compressed",
-        "host": "operator@camera-host",
-        "ros_setup": "/opt/ros/custom/setup.bash",
-        "ros_domain_id": 23,
-        "timeout_s": 2,
-        "max_state_skew_ms": 100,
+        "color_topic": f"/camera/{side}/color/image_resized/compressed", "joint_topic": "/feedback",
+        "host": "operator@camera-host", "ros_setup": "/opt/ros/custom/setup.bash",
+        "ros_domain_id": 23, "timeout_s": 2, "max_state_skew_ms": 100,
     }
     if use_identity:
-        (tmp_path / "camera_key").write_text("test-only identity placeholder")
         settings["ssh_identity_file"] = "camera_key"
     image, payload = calibration_wrist.capture_pair({
         "capture": settings, "_path": tmp_path / "wrist_config.json",
@@ -312,19 +303,10 @@ def test_wrist_remote_capture_uses_ros_setup_from_settings(tmp_path, monkeypatch
                   "camera_frame": f"{side}_wrist_camera_color_optical_frame"}})
     assert image.shape == (4, 5, 3)
     assert payload["frame_id"] == f"{side}_color_optical_frame"
-    assert f'/camera/{side}/color/image_resized/compressed' in captured["script"]
-    assert "limit_ns = 100000000" in captured["script"]
-    remote_python = captured["script"].split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    compile(remote_python, "remote wrist capture", "exec")
-    assert captured["command"][-2:] == ["operator@camera-host", "bash -s"]
-    if use_identity:
-        assert "IdentitiesOnly=yes" in captured["command"]
-        identity_index = captured["command"].index("-i")
-        assert captured["command"][identity_index + 1] == str(tmp_path / "camera_key")
-    else:
-        assert "-i" not in captured["command"]
-    assert "source '/opt/ros/custom/setup.bash'" in captured["script"]
-    assert "export ROS_DOMAIN_ID=23" in captured["script"]
+    assert captured == {"topic": settings["color_topic"], "joint_topic": "/feedback",
+                        "host": "operator@camera-host", "ros_setup": "/opt/ros/custom/setup.bash",
+                        "ros_domain_id": 23, "timeout_s": 2, "max_skew_ms": 100, "joint_names": (),
+                        "identity_file": (tmp_path / "camera_key") if use_identity else None}
 
 
 def _install_fake_tron2_env(monkeypatch, states, timestamp=1000):

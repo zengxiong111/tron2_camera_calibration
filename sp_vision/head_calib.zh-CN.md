@@ -24,6 +24,8 @@ test -e configs/robot_profile.json || cp configs/robot_profile.example.json conf
 | `bridge` | 填写 `bridge_host`（含端口）和 `bridge_path`。若桥要求令牌，用 `token_env` 指定环境变量名，在终端设置该变量。 |
 | `ros` | 本机需有 ROS 1 Noetic，且当前 Python 能导入 `rospy`、`message_filters` 和 `sensor_msgs`。填入 `ros_master_uri` 和本机可达的 `ros_ip`。 |
 
+使用 ROS 2 SSH 时，先配置相机主机公钥登录。在头部配置中填写 `capture.host`、`capture.ros_setup` 和 `capture.ros_domain_id`，按需设置 `capture.ssh_identity_file`。该模式读取配置的话题，无需启动桥接。若关节名不同，按 pitch、yaw 顺序设置 `capture.head_joint_names`。
+
 采集仅依赖彩色图和同步的头部关节角。独立触点验证的 `state` 另需可用的 `tron2_env`，并读取 profile 中实机的 `robot.host` 和 `robot.port`。
 
 ## 2. 采集约 40 个不同头姿
@@ -38,16 +40,19 @@ touch_side=right
 calibrate capture --session "$fit" --count 40
 ```
 
-棋盘保持固定。通过现场已有控制界面改变头部姿态，让 yaw 和 pitch 都有足够跨度，并组合不同倾角与画面位置。每次停稳后再保存，确保整张棋盘在画面内、角点清晰。默认两轴各需至少 0.20 rad 的变化范围。
+如需 ROS 2 连续预览和自动保存，将上方采集命令换成 `calibrate capture --transport ros2-ssh --auto --session "$fit" --count 40`。
+
+棋盘保持固定。通过现场已有控制界面改变头部姿态，让 yaw 和 pitch 都有足够跨度，并组合不同倾角与画面位置。每次停稳，确保整张棋盘在画面内、角点清晰。默认两轴各需至少 0.20 rad 的变化范围。ROS 2 SSH 预览使用一条连接持续接收图像和同步关节角。不带 `--auto` 时用 `s` 手动保存。
 
 | 按键 | 操作 |
 |---|---|
 | `s` | 保存通过检查的帧 |
-| `f` | 翻转角点顺序，让 `(0,0)` 始终对应同一实体角点 |
-| `r` 或空格 | 重拍 |
+| `f` | 手动覆写自动判定的 180° 角点顺序 |
+| `r` 或空格 | 恢复实时预览、重新采样 |
+| `u` 或 Backspace | 撤销本次刚保存的一帧 |
 | `q` 或 Esc | 退出 |
 
-每帧保存 `color.png`、`corners.png` 和 `frame.json`，从 `view-001/` 开始。头部时间戳与图像的偏差须满足配置中两个同步阈值中较严格的一个，默认 100 ms。默认最后 6 个视角留作检查，采集时也要让这些视角有明显差异。同一会话完整重采会替换旧视图，要补采请在同一固定棋盘下加 `--append`，补采后重新求解。
+每帧保存 `color.png`、`corners.png` 和 `frame.json`，从 `view-001/` 开始。头部时间戳与图像的偏差须满足配置中两个同步阈值中较严格的一个，默认 100 ms。默认最后 6 个视角留作检查，采集时也要让这些视角有明显差异。每张图像和反馈作为完整的一帧落盘，提前退出也会保留已保存帧。在同一固定棋盘下补采时加 `--append`，补采后重新求解。非 `--append` 有旧会话时，首次成功保存会把旧会话移到旁边的备份目录。
 
 ## 3. 求解并检查结果
 

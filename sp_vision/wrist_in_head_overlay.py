@@ -21,6 +21,8 @@ import sys
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -221,6 +223,7 @@ class Calibration:
             raise ValueError("require 14 named arm joints and 2 named head joints")
         self.head_mount = rigid(head_ext["T_pitch_camera"], "T_pitch_camera")
         self.wrist_mount = rigid(wrist_ext["T_wrist_roll_camera"], "T_wrist_roll_camera")
+        self.joint_compensation = wrist.parse_joint_compensation(self.config, wrist_ext.get("joint_compensation"))
         self.urdf = common.config_path(self.config, robot["urdf"])
         self.model = common.robot_kinematics(self.config)
         self.head_urdf = common.config_path(self.head_config, head_robot["urdf"]) if head_config else self.urdf
@@ -251,7 +254,7 @@ class Calibration:
     def positions(self, joints):
         arm = wrist.arm_state(self.config, joints)
         head = finite([joints[name] for name in self.head_names], (2,), "head joints")
-        positions = common.arm_positions(self.config, arm)
+        positions = common.arm_positions(self.config, wrist.compensated_arm(arm, self.joint_compensation))
         positions.update(zip(self.head_names, head))
         return positions
 
@@ -655,10 +658,14 @@ async def capture_board_samples(calibration, args):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def compare_board_geometry(calibration, head_corners, wrist_corners, base_head, base_wrist, objects):
-    """Use independently detected, physically corresponding board corner IDs."""
-    head_board, head_rms = common.solve_pnp(head_corners, calibration.k, calibration.distortion, objects)
-    wrist_board, wrist_rms = common.solve_pnp(wrist_corners, calibration.wrist_k, calibration.wrist_distortion, objects)
+def compare_board_geometry(calibration, head_corners, wrist_corners, base_head, base_wrist,
+                           head_objects, wrist_objects=None):
+    """Fit each camera's visible corners in the same physical board frame."""
+    if wrist_objects is None:
+        wrist_objects = head_objects
+    head_board, head_rms = common.solve_pnp(head_corners, calibration.k, calibration.distortion, head_objects)
+    wrist_board, wrist_rms = common.solve_pnp(wrist_corners, calibration.wrist_k, calibration.wrist_distortion,
+                                             wrist_objects)
     base_board_head = base_head @ head_board
     base_board_wrist = base_wrist @ wrist_board
     difference = common.invert(base_board_head) @ base_board_wrist
@@ -670,8 +677,10 @@ def compare_board_geometry(calibration, head_corners, wrist_corners, base_head, 
               "translation_difference_mm": float(np.linalg.norm(difference[:3, 3]) * 1000),
               "rotation_difference_deg": math.degrees(common.rotation_angle(difference[:3, :3])),
               "cross_projection": {}}
-    for name, corners, k, dist in (("head", head_corners, calibration.k, calibration.distortion),
-                                    ("wrist", wrist_corners, calibration.wrist_k, calibration.wrist_distortion)):
+    for name, corners, objects, k, dist in (
+        ("head", head_corners, head_objects, calibration.k, calibration.distortion),
+        ("wrist", wrist_corners, wrist_objects, calibration.wrist_k, calibration.wrist_distortion),
+    ):
         transform = predictions[name]
         points = objects @ transform[:3, :3].T + transform[:3, 3]
         if not np.isfinite(points).all() or np.any(points[:, 2] <= 1e-9):
@@ -688,6 +697,11 @@ def compare_board_geometry(calibration, head_corners, wrist_corners, base_head, 
 
 async def board_check(calibration, args):
     """Save one dual-camera board check or replay one, without motor commands."""
+    config = deepcopy(calibration.config)
+    common.apply_board_arguments(config, args)
+    tagged_board = common.marker_board.is_marker_board(config["board"])
+    if tagged_board and (args.flip_head or args.flip_wrist):
+        raise ValueError("--flip-head and --flip-wrist apply to checkerboards only")
     source = "live"
     if args.capture is not None:
         source = "replay"
@@ -710,7 +724,10 @@ async def board_check(calibration, args):
         for name, view in (("head", args.head_view), ("wrist", args.wrist_view)):
             frame = common.read_json(view / "frame.json")
             sync = frame["sensor_sync"]
-            if name == "head":
+            if name == "head" and "color_timestamp_ns" in sync:
+                image_stamp = sync["color_timestamp_ns"] / 1e6
+                joint_stamp = sync["joint_timestamp_ns"] / 1e6
+            elif name == "head":
                 image_stamp = sync["color_timestamp_ms"]
                 joint_stamp = sync["joint_timestamp_ms"]
             else:
@@ -726,14 +743,11 @@ async def board_check(calibration, args):
                              "state_skew_ms": abs(image_stamp - joint_stamp)}
     else:
         images, capture = await capture_board_samples(calibration, args)
-    config = deepcopy(calibration.config)
-    common.apply_board_arguments(config, args)
-    objects = common.board_points(config)
     report = {"schema_version": 1, "source": source, "read_only": True, "accuracy_verified": False,
               "validation_method": "dual_camera_relative_consistency", "wrist_side": calibration.side,
               "calibration_id": calibration.calibration_id,
               "calibration_summary": str(calibration.summary_path) if calibration.summary_path else None,
-              "calibration_files": calibration.provenance, "board_pattern": config["board"],
+              "calibration_files": calibration.provenance, "board_pattern": common.board_pattern(config),
               "assumed_board_fixed_in_base": True, "corner_order_confirmed": args.confirm_corner_order,
               "flip_head": args.flip_head, "flip_wrist": args.flip_wrist,
               "capture": capture, "measurement_available": False, "status": "board_not_detected"}
@@ -775,8 +789,11 @@ async def board_check(calibration, args):
             report["status"] = "board_detection_quality_rejected"
         else:
             try:
-                geometry = compare_board_geometry(calibration, detected["head"], detected["wrist"],
-                                                   poses["head"], poses["wrist"], objects)
+                geometry = compare_board_geometry(
+                    calibration, detected["head"], detected["wrist"], poses["head"], poses["wrist"],
+                    common.matched_board_points(config, metrics["head"]),
+                    common.matched_board_points(config, metrics["wrist"]),
+                )
                 report.update(geometry)
                 head_quality, wrist_quality = calibration.head_config["quality"], config["quality"]
                 pnp_limit = min(float(q.get("max_pnp_rms_px", 1.5)) for q in (head_quality, wrist_quality))
@@ -790,7 +807,9 @@ async def board_check(calibration, args):
                 }
                 report["comparison_limits"] = limits
                 report["relative_pose_within_limits"] = None
-                if args.confirm_corner_order and report["measurement_available"]:
+                if tagged_board:
+                    report["corner_order_confirmed"] = True
+                if report["corner_order_confirmed"] and report["measurement_available"]:
                     within = (geometry["translation_difference_mm"] <= limits["translation_mm"] and
                               geometry["rotation_difference_deg"] <= limits["rotation_deg"])
                     report["relative_pose_within_limits"] = within
@@ -810,7 +829,12 @@ async def board_check(calibration, args):
                     panel = np.full((52, drawing.shape[1], 3), 20, np.uint8)
                     text = f"Board difference: {geometry['translation_difference_mm']:.2f} mm, {geometry['rotation_difference_deg']:.2f} deg"
                     cv2.putText(panel, text, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, .45, (240, 240, 240), 1)
-                    note = "Corner IDs confirmed; relative consistency only" if args.confirm_corner_order else "Check that (0,0) is the SAME physical corner in both images"
+                    if tagged_board:
+                        note = "Corner identity from marker IDs; relative consistency only"
+                    elif args.confirm_corner_order:
+                        note = "Corner IDs confirmed; relative consistency only"
+                    else:
+                        note = "Check that (0,0) is the SAME physical corner in both images"
                     cv2.putText(panel, note, (8, 41), cv2.FONT_HERSHEY_SIMPLEX, .43, (240, 240, 240), 1)
                     if not cv2.imwrite(str(args.output / f"{name}-cross-projection.png"), np.vstack((drawing, panel))):
                         raise OSError("cannot save board cross-projection")
@@ -851,7 +875,7 @@ def parser():
     online.add_argument("--domain-id", type=int, default=0)
     online.add_argument("--headless", action="store_true")
     online.add_argument("--frames", type=int, default=0, help="save and exit after N matched frames; 0 is unlimited GUI mode")
-    board = modes.add_parser("board-check", help="compare one fixed checkerboard seen by both RGB cameras; no GUI")
+    board = modes.add_parser("board-check", help="compare one fixed calibration board seen by both RGB cameras")
     source = board.add_mutually_exclusive_group(required=True)
     source.add_argument("--profile", type=Path, help="explicitly read both camera streams and measured joints")
     source.add_argument("--capture", type=Path, help="replay a saved board-check directory without a connection")
@@ -860,7 +884,8 @@ def parser():
     board.add_argument("--domain-id", type=int, default=0)
     board.add_argument("--flip-head", action="store_true", help="reverse the head checkerboard corner IDs by 180 degrees")
     board.add_argument("--flip-wrist", action="store_true", help="reverse the wrist checkerboard corner IDs by 180 degrees")
-    board.add_argument("--confirm-corner-order", action="store_true", help="use only after both (0,0) labels identify the same physical corner")
+    board.add_argument("--confirm-corner-order", action="store_true",
+                       help="confirm both checkerboard (0,0) labels identify the same physical corner")
     common.add_board_arguments(board)
     return result
 

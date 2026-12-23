@@ -1,12 +1,11 @@
 from pathlib import Path
-import sys
 
 import cv2
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 
-sys.path.insert(0, str(Path(__file__).parent))
-import calibration as subject
+from sp_vision import calibration as subject
 
 
 def _pose(rotvec, translation):
@@ -120,6 +119,66 @@ def test_extrinsics_reject_checkerboard_arguments_different_from_intrinsics():
         raise AssertionError("mismatched checkerboard arguments should be rejected")
 
 
+def test_lab_aruco_defaults_to_measured_board_dimensions():
+    config = subject.load_config(Path(__file__).parent / "configs" / "head_config.example.json")
+    args = subject.build_parser().parse_args(["capture", "--board", "lab-aruco"])
+    subject.apply_board_arguments(config, args)
+    pattern = subject.board_pattern(config)
+    assert pattern["marker_length_m"] == .038
+    assert pattern["marker_gap_m"] == .008
+
+
+def test_lab_aruco_intrinsics_fit_varying_visible_markers(tmp_path):
+    config = subject.load_config(Path(__file__).parent / "configs" / "head_config.example.json")
+    args = subject.build_parser().parse_args([
+        "intrinsics", "--board", "lab-aruco", "--marker-size-mm", "50", "--marker-gap-mm", "10",
+    ])
+    subject.apply_board_arguments(config, args)
+    config["quality"]["holdout_count"] = 2
+    pattern = subject.board_pattern(config)
+    camera = np.array([[790., 0., 480.], [0., 795., 360.], [0., 0., 1.]])
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_50)
+    tags = [cv2.aruco.generateImageMarker(dictionary, marker_id, 100) for marker_id in range(36, 48)]
+    raster_corners = np.float32([[-.5, -.5], [459.5, -.5], [459.5, 339.5], [-.5, 339.5]])
+    board_outer = subject.board_points(config)[[0, 7, 47, 40]]
+    translations = []
+    rng = np.random.default_rng(70)
+    for index in range(14):
+        texture = np.full((340, 460), 255, dtype=np.uint8)
+        for tag_index, tag in enumerate(tags):
+            if (tag_index + index) % (2 + index % 3) != 0:
+                row, column = divmod(tag_index, 4)
+                texture[120 * row:120 * row + 100, 120 * column:120 * column + 100] = tag
+        rotation = rng.uniform([-.45, -.45, -.25], [.45, .45, .25])
+        translation = rng.uniform([-.18, -.14, .42], [-.05, -.025, .60])
+        image_corners = cv2.projectPoints(board_outer, rotation, translation, camera, None)[0].reshape(-1, 2)
+        homography = cv2.getPerspectiveTransform(raster_corners, image_corners)
+        image = cv2.warpPerspective(texture, homography, (960, 720), borderValue=255)
+        view = tmp_path / f"view-{index:03d}"
+        view.mkdir()
+        assert cv2.imwrite(str(view / "color.png"), image)
+        subject.write_json(view / "frame.json", {"pattern": pattern, "head_q2": [0., 0.]})
+        translations.append(translation)
+
+    output = tmp_path / "intrinsics.json"
+    assert subject.intrinsics_command(config, tmp_path, output)
+    result = subject.read_json(output)
+    assert result["pattern"] == pattern
+    assert result["rms_px"] < .7
+    assert np.allclose(result["camera_matrix"], camera, atol=5.)
+    model = subject.robot_kinematics(config)
+    records, rejected = subject._pose_records(config, tmp_path, result["training_views"], result, model)
+    assert len(records) == 12 and not rejected
+    for record, translation in zip(records, translations):
+        assert np.linalg.norm(record["target_to_camera"][:3, 3] - translation) < .004
+
+    wrong_size = dict(config, board=dict(pattern, marker_length_m=.055))
+    with pytest.raises(ValueError, match="do not match intrinsics"):
+        subject.check_intrinsics_pattern(wrong_size, result)
+    with pytest.raises(ValueError, match="do not match.*frame.json"):
+        subject.load_view(tmp_path / "view-000", wrong_size)
+
+
 def test_reuse_selection_preserves_touch_order(tmp_path):
     config = subject.load_config(Path(__file__).parent / "configs" / "head_config.example.json")
     previous = tmp_path / "selection.json"
@@ -134,7 +193,7 @@ def test_reuse_selection_preserves_touch_order(tmp_path):
     assert subject.reused_corner_indices(config, previous) == [6, 0, 63]
 
 
-def test_capture_replaces_complete_session_but_preserves_it_on_quit(tmp_path, monkeypatch):
+def test_capture_archives_previous_session_and_preserves_partial_capture(tmp_path, monkeypatch):
     config = subject.load_config(Path(__file__).parent / "configs" / "head_config.example.json")
     session = tmp_path / "session"
     for name in ("view-001", "view-030"):
@@ -166,14 +225,18 @@ def test_capture_replaces_complete_session_but_preserves_it_on_quit(tmp_path, mo
     keys = iter(map(ord, "sq"))
     monkeypatch.setattr(cv2, "waitKey", lambda _delay: next(keys))
     subject.capture_command(config, session, 2)
-    assert sorted(path.name for path in subject.enumerate_views(session)) == ["view-001", "view-030"]
-    assert (session / "view-001" / "color.png").read_bytes() == b"old"
+    assert sorted(path.name for path in subject.enumerate_views(session)) == ["view-001"]
+    assert (session / "view-001" / "color.png").read_bytes() == b"new"
+    archive, = tmp_path.glob("session.backup-*")
+    assert (archive / "view-001" / "color.png").read_bytes() == b"old"
+    assert (archive / "view-030" / "color.png").read_bytes() == b"old"
+    assert (archive / "intrinsics.json").read_text() == "old result"
 
     keys = iter(map(ord, "ss"))
     subject.capture_command(config, session, 2)
     assert sorted(path.name for path in subject.enumerate_views(session)) == ["view-001", "view-002"]
     assert (session / "view-001" / "color.png").read_bytes() == b"new"
-    assert (session / "intrinsics.json").read_text() == "old result"
+    assert not (session / "intrinsics.json").exists()
 
     keys = iter(map(ord, "s"))
     subject.capture_command(config, session, 1, append=True)

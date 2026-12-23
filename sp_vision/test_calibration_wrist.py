@@ -1,11 +1,9 @@
 from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
-import calibration_wrist as wrist
+from sp_vision import calibration_wrist as wrist, capture_session
 
 
 def _config(side="right"):
@@ -79,33 +77,34 @@ def test_touch_validation_rejects_tcp_from_other_arm(tmp_path):
 
 
 @pytest.mark.parametrize("side", ["right", "left"])
-def test_capture_replaces_previous_view_only_after_complete_save(tmp_path, monkeypatch, side):
+def test_wrist_capture_enters_one_shared_stream_and_validates_saved_frame(tmp_path, monkeypatch, side):
     config = _config(side)
-    session = tmp_path / "validation"
-    previous = session / "view-001"
-    previous.mkdir(parents=True)
-    (previous / "color.png").write_bytes(b"previous")
-    (session / "selection.json").write_text("previous selection")
     names = config["robot"]["ros2_joint_names"]["left"] + config["robot"]["ros2_joint_names"]["right"]
     sample = {"frame_id": f"{side}_color_optical_frame", "image_stamp_ns": 1,
-              "joint_stamp_ns": 1, "joints": dict.fromkeys(names, 0.0)}
-    monkeypatch.setattr(wrist, "capture_pair", lambda _config: (np.zeros((4, 5, 3), dtype=np.uint8), sample))
-    monkeypatch.setattr(wrist.common, "detect_board", lambda *_args: (
-        np.zeros((70, 2), dtype=np.float32), {"accepted": True}))
-    monkeypatch.setattr(wrist.common, "draw_detection", lambda image, *_args: image)
-    monkeypatch.setattr(wrist.cv2, "imshow", lambda *_args: None)
-    monkeypatch.setattr(wrist.cv2, "destroyAllWindows", lambda: None)
-    monkeypatch.setattr(wrist.cv2, "imwrite", lambda path, _image: Path(path).write_bytes(b"new") or True)
+              "joint_stamp_ns": 1, "joints": dict.fromkeys(names, 0.), "stationary": True}
+    entered = []
 
-    monkeypatch.setattr(wrist.cv2, "waitKey", lambda _delay: ord("q"))
-    wrist.capture_command(config, session, 1, False)
-    assert (previous / "color.png").read_bytes() == b"previous"
+    class Stream:
+        def __enter__(self):
+            entered.append(True)
+            return self
 
-    monkeypatch.setattr(wrist.cv2, "waitKey", lambda _delay: ord("s"))
-    wrist.capture_command(config, session, 1, False)
-    assert (previous / "color.png").read_bytes() == b"new"
-    assert wrist.common.read_json(previous / "frame.json")["camera_id"] == f"{side}_wrist_color"
-    assert (session / "selection.json").read_text() == "previous selection"
+        def __exit__(self, *_):
+            entered.append(False)
+
+    def ui(cfg, session, count, append, auto, stream, build_frame, nominal_pose, *, intrinsics):
+        assert cfg is config and stream is fake and (count, append, auto) == (1, False, True)
+        assert session == tmp_path and intrinsics is None
+        frame = build_frame(np.zeros((4, 5, 3), dtype=np.uint8), sample)
+        assert frame["camera_id"] == f"{side}_wrist_color"
+        assert wrist.check_frame(cfg, frame) == [0.] * 14
+        assert nominal_pose(frame).shape == (4, 4)
+
+    fake = Stream()
+    monkeypatch.setattr(wrist, "wrist_stream", lambda _config, *, stationary: fake if stationary else None)
+    monkeypatch.setattr(capture_session, "run_capture", ui)
+    wrist.capture_command(config, tmp_path, 1, False, auto=True)
+    assert entered == [True, False]
 
 
 @pytest.mark.parametrize("field,value", [

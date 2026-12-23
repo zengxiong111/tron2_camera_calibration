@@ -54,12 +54,14 @@ calibrate probe --output "$fit/state-probe.json"
 Keep the full board fixed. Use the existing robot controls to vary the selected arm pose. Cover different image positions, distances and tilt angles. Rotate the wrist around at least two nonparallel axes. The default minimum orientation span is 20°. Keep image resolution and scaling fixed.
 
 ```bash
-calibrate capture --session "$fit" --count 40
+calibrate capture --auto --session "$fit" --count 40
 calibrate intrinsics --session "$fit" --output "$intrinsics"
 calibrate extrinsics --session "$fit" --intrinsics "$intrinsics" --output "$extrinsics"
 ```
 
-Press `s` to save, `f` to flip corner order, `r` or Space to reacquire, and `q` or Esc to quit. Wait for the arm to settle before saving. Check `view-*/corners.png` to ensure `(0,0)` marks the same physical corner. A completed recapture replaces the session's old views. Use `--append` to add views, then rerun both fits.
+The `--auto` option saves settled, distinct poses. Omit it for manual capture. Press `s` to save, `u` or Backspace to undo, `f` to flip corner order, `r` or Space to reacquire, and `q` or Esc to quit. Wait for the arm to settle before saving. Check `view-*/corners.png` to ensure `(0,0)` marks the same physical corner. The first successful save backs up any previous session in a sibling directory. Use `--append` to add views, then rerun both fits.
+
+Add `--fit-joint-offset proximal_roll` to the extrinsics command to estimate a shoulder-roll offset from training views only. Apply the saved `joint_compensation` once to measured joints during forward kinematics. Every held-out view must pass.
 
 Verify that both fits report `passed: true`. For intrinsics, inspect `rms_px` and the minimum radial derivative. For extrinsics, inspect `training`, `holdout`, `outliers` and `calibrated_from_nominal`. The result kind is `sp_vision_left_wrist_extrinsics` or `sp_vision_right_wrist_extrinsics`. `T_wrist_roll_camera` maps that camera into its own roll link. To express it in the base frame, compose it with the image-synchronized pose of that link.
 

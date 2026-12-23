@@ -15,14 +15,15 @@ TRON2_PYTHON=python3 bash scripts/install.sh
 source .venv/bin/activate
 ```
 
-The installer creates `.venv`, installs dependencies, and checks all four CLI entrypoints. It checks an existing environment without rebuilding it. Override `TRON2_PYTHON` for another interpreter or `TRON2_PIP_INDEX_URL` for another package index. ROS and `tron2_env` require separate installation.
+The installer creates `.venv`, installs dependencies, and checks all six CLI entrypoints. It checks an existing environment without rebuilding it. Override `TRON2_PYTHON` for another interpreter or `TRON2_PIP_INDEX_URL` for another package index. ROS and `tron2_env` require separate installation.
 
 ## Operator guides
 
 | Guide | Steps |
 |---|---|
-| [Head camera](sp_vision/head_calib.md) | Configure ROS 1 or WebSocket, capture head poses and fit parameters |
+| [Head camera](sp_vision/head_calib.md) | Configure ROS 1, WebSocket or ROS 2 over SSH, capture head poses and fit parameters |
 | [Left and right wrist cameras](sp_vision/wrist_calib.md) | Select a side, check image and joint mapping, then capture and fit |
+| [Reuse wrist poses](sp_vision/replay_wrist.md) | Inspect saved poses and collect new images during an externally controlled replay |
 | [Dual-camera visual validation](sp_vision/visual_validation.md) | Measure relative board-pose error, with an optional live projection overlay |
 | [Independent touch validation](sp_vision/touch_validation.md) | Calibrate the probe TCP, select corners, touch them in order and read the report |
 
@@ -61,9 +62,41 @@ sp-vision-wrist --config "$wrist_config" intrinsics
 sp-vision-wrist --config "$wrist_config" extrinsics
 ```
 
-Wrist `probe` checks image and joint-state synchronization without a checkerboard. Keep the board fixed during capture, vary the head or selected wrist pose, and press `s` after each pose settles. Vary wrist orientation around at least two nonparallel axes. Press `f` to reverse corner order, `r` or Space to reacquire, or `q` to quit. A completed capture replaces the session's old views. Use `--append` to add views.
+Wrist `probe` checks image and joint-state synchronization without a checkerboard. Keep the board fixed during capture, vary the head or selected wrist pose, and press `s` after each pose settles. Vary wrist orientation around at least two nonparallel axes. Press `f` to reverse corner order, `r` or Space to reacquire, or `q` to quit. Press `u` to undo the last save from this run. The first successful save moves a previous session to a sibling backup directory. Use `--append` to add views.
 
 Check that both fits report `passed: true`. Left and right wrist results use `wrist_roll_L_Link` and `wrist_roll_R_Link` respectively, with intrinsics matched to the camera's image resolution. If you set `--session`, use the same directory for capture, intrinsics and extrinsics, then pass that session's result paths to the validation commands.
+
+## Live ROS 2 capture
+
+For a continuous preview, add `--transport ros2-ssh` to head capture. Wrist capture already uses SSH. Add `--auto` to either command to save distinct poses after settling. An optional `--preview-intrinsics PATH` helps resolve checkerboard orientation and must match the image size.
+
+Automatic capture requires at least 0.6 s of joint feedback within 0.25°. It checks synchronization, board quality and change from the last save (8° rotation, 4 cm translation or 60 px board-center shift). A qualifying pose held for 0.5 s triggers a save. Each view is written immediately. Keep the final six views diverse for the default holdout.
+
+Wrist `extrinsics --fit-joint-offset proximal_roll` estimates a shoulder-roll offset from training views. After all three fits pass, [export a bundle and check the cameras together](sp_vision/visual_validation.md#three-camera-check-and-export).
+
+## ArUco grid
+
+The `--board lab-aruco` preset uses `DICT_6X6_50` IDs 36–47 in row-major order on a 4×3 grid. The top-left corner of ID 36 is the origin, with X to the right and Y down. Each black square is 38 mm across with an 8 mm gap. Set `--marker-size-mm` and `--marker-gap-mm` to match your print. At least three complete markers must pass the coverage and border checks.
+
+Use the same board options for capture, intrinsics, extrinsics and visual checks. Start a fresh session per camera. For example, from `sp_vision/` in Bash, run the following commands.
+
+
+```bash
+board_args=(--board lab-aruco)
+head_fit=data/head_lab_aruco
+head=(sp-vision-head --config configs/head_config.json)
+"${head[@]}" capture --session "$head_fit" "${board_args[@]}"
+"${head[@]}" intrinsics --session "$head_fit" --output "$head_fit/head_intrinsics.json" "${board_args[@]}"
+"${head[@]}" extrinsics --session "$head_fit" --intrinsics "$head_fit/head_intrinsics.json" --output "$head_fit/head_extrinsics.json" "${board_args[@]}"
+
+left_fit=data/left_wrist_lab_aruco
+wrist=(sp-vision-wrist --config configs/wrist_left_config.json)
+"${wrist[@]}" capture --session "$left_fit" "${board_args[@]}"
+"${wrist[@]}" intrinsics --session "$left_fit" "${board_args[@]}"
+"${wrist[@]}" extrinsics --session "$left_fit" "${board_args[@]}"
+```
+
+For the right wrist, use `configs/wrist_config.json` and a separate session. Touch selection still requires a checkerboard.
 
 ## Choose a validation method
 

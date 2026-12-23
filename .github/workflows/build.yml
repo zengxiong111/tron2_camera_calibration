@@ -47,3 +47,5 @@ jobs:
           /tmp/tron2-camera-calibration-venv/bin/sp-vision-wrist --help
           /tmp/tron2-camera-calibration-venv/bin/sp-vision-capture --help
           /tmp/tron2-camera-calibration-venv/bin/sp-vision-visual --help
+          /tmp/tron2-camera-calibration-venv/bin/sp-vision-export-bundle --help
+          /tmp/tron2-camera-calibration-venv/bin/sp-vision-recheck --help
