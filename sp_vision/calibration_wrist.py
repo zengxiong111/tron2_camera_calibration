@@ -121,7 +121,7 @@ def wrist_stream(config: dict, *, stationary: bool = False) -> SshCaptureStream:
         raise ValueError(f"this {side} wrist workflow requires the {side} resized color topic")
     key = settings.get("ssh_identity_file")
     return SshCaptureStream(
-        settings["host"], topic,
+        settings.get("host", "guest@10.192.1.4"), topic,
         ros_setup=settings.get("ros_setup", "/opt/ros/foxy/setup.bash"),
         ros_domain_id=int(settings.get("ros_domain_id", 0)),
         timeout_s=float(settings.get("timeout_s", 8)),

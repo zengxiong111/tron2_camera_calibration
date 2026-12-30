@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import errno
@@ -74,13 +75,29 @@ class CaptureSession:
                 self.existing = common.enumerate_views(self.path)
                 for view in self.existing:
                     frame_path = view / "frame.json"
-                    if frame_path.is_file():
-                        frame = common.read_json(frame_path)
-                        if frame.get("pattern") is not None:
-                            common.check_board_pattern(self.config, frame["pattern"], str(frame_path))
-                        if "width" in frame and "height" in frame:
-                            self._check_image_size((frame["width"], frame["height"]))
-                            self._image_size = (frame["width"], frame["height"])
+                    frame = common.read_json(frame_path)
+                    common.check_board_pattern(self.config, frame.get("pattern"), str(frame_path))
+                    robot = self.config.get("robot", {})
+                    if "mount_link" in robot:
+                        if __package__:
+                            from .calibration_wrist import check_frame
+                        else:
+                            from calibration_wrist import check_frame
+                        check_frame(self.config, frame)
+                    elif "head_joint_names" in robot:
+                        common.check_frame_sync(frame, self.config)
+                    has_size = "width" in frame and "height" in frame
+                    if has_size:
+                        size = (frame["width"], frame["height"])
+                        self._check_image_size(size)
+                        self._image_size = size
+                    if view == self.existing[-1] or not has_size:
+                        image = cv2.imread(str(view / "color.png"), cv2.IMREAD_COLOR)
+                        if image is None:
+                            raise ValueError(f"Cannot read {view / 'color.png'}")
+                        size = image.shape[1], image.shape[0]
+                        self._check_image_size(size)
+                        self._image_size = size
                 self._active = self.path.is_dir()
             numbered = [int(view.name[5:]) for view in self.path.glob("view-*")
                         if re.fullmatch(r"view-\d+", view.name)] if self._active else []
@@ -380,10 +397,51 @@ def _render(config, view, history, saved, total, count, holdout, status):
     return preview
 
 
+@contextmanager
+def _capture_storage(config, session, count, append, auto):
+    """Optionally wait for a full automatic run before replacing numbered views."""
+    with CaptureSession(config, session, append=append) as current:
+        if append or not auto or not config.get("capture", {}).get("replace_on_complete"):
+            yield current
+            return
+        path = current.path
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}-pending-") as tmp:
+            with CaptureSession(config, Path(tmp) / "new") as staged:
+                yield staged
+                if len(staged.saved) != count:
+                    print("Incomplete capture. Previous views kept, staged views discarded.")
+                    return
+                path.mkdir(exist_ok=True)
+                previous = [v for v in path.iterdir() if v.is_dir() and re.fullmatch(r"view-\d+", v.name)]
+                backup = _archive_directory(path, "backup") if previous else None
+                installed = []
+                try:
+                    for view in previous:
+                        view.rename(backup / view.name)
+                    for view in staged.saved:
+                        target = path / view.name
+                        if target.exists():
+                            raise FileExistsError(target)
+                        installed.append(view.rename(target))
+                    _sync_directory(path)
+                except OSError:
+                    for view in installed:
+                        view.rename(staged.path / view.name)
+                    if backup:
+                        for view in backup.iterdir():
+                            view.rename(path / view.name)
+                    raise
+                if backup:
+                    print(f"Previous views retained at {backup}", flush=True)
+
+
 def run_capture(config, session, count, append, auto, stream, build_frame, nominal_pose, *, intrinsics=None):
     """Update the live preview and commit an accepted manual or automatic sample."""
     if count < 1:
         raise ValueError("--count must be positive")
+    configured = config.get("capture", {}).get("preview_intrinsics")
+    if intrinsics is None and configured:
+        intrinsics = common.config_path(config, configured)
     if isinstance(intrinsics, (str, Path)):
         intrinsics = common.read_json(intrinsics)
     holdout = int(config.get("quality", {}).get("holdout_count", 6))
@@ -391,7 +449,7 @@ def run_capture(config, session, count, append, auto, stream, build_frame, nomin
     window = "TRON2 calibration capture"
     print("Keys: s=save, r/space=recapture, u/Backspace=undo, q=quit"
           + (", f=flip checkerboard order" if can_flip else ""), flush=True)
-    with CaptureSession(config, session, append=append) as storage:
+    with _capture_storage(config, session, count, append, auto) as storage:
         history = _load_history(config, storage.existing, nominal_pose, intrinsics)
         worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="board-detection")
         pending = latest = raw = view = None

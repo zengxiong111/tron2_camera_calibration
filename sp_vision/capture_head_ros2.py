@@ -82,6 +82,7 @@ def settings(config, args):
         "ros_domain_id": domain_id,
         "timeout_s": float(capture.get("timeout_s", 8)),
         "max_skew_ms": min(float(capture.get("max_state_skew_ms", 100)),
+                           float(profile.get("max_state_skew_ms", 100)),
                            float(config.get("quality", {}).get("max_state_skew_ms", 100))),
         "identity_file": key.expanduser() if key else None,
     }
@@ -94,7 +95,8 @@ def capture_command(config, args):
         from capture_session import run_capture
 
     source = settings(config, args)
-    feedback_names = tuple(config.get("capture", {}).get("head_joint_names", HEAD_JOINTS))
+    default_names = config.get("robot", {}).get("head_joint_names", HEAD_JOINTS)
+    feedback_names = tuple(config.get("capture", {}).get("head_joint_names", default_names))
     if len(feedback_names) != 2 or len(set(feedback_names)) != 2:
         raise ValueError("capture.head_joint_names must name pitch and yaw once each")
     if getattr(args, "probe", False):
@@ -111,6 +113,8 @@ def capture_command(config, args):
     preview = common.read_json(args.preview_intrinsics) if args.preview_intrinsics else None
 
     def frame_for(_image, sample):
+        if source["topic"] == HEAD_TOPIC and sample["frame_id"] != "top_color_optical_frame":
+            raise ValueError("unexpected head camera frame ID")
         joints = sample["joints"]
         if all(name in joints for name in feedback_names):
             head_q2 = [joints[name] for name in feedback_names]
@@ -126,6 +130,7 @@ def capture_command(config, args):
             "sensor_sync": {
                 "transport": "ros2_ssh", "color_topic": source["topic"],
                 "joint_state_topic": source["joint_topic"],
+                "color_timestamp_ms": image_ns / 1e6, "joint_timestamp_ms": joint_ns / 1e6,
                 "color_timestamp_ns": image_ns, "joint_timestamp_ns": joint_ns,
                 "state_skew_ms": abs(image_ns - joint_ns) / 1e6,
                 "state_alignment": "nearest_header_timestamp", "head_pitch_yaw": head_q2,

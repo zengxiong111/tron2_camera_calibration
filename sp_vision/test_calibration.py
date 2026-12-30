@@ -218,17 +218,15 @@ def test_capture_archives_previous_session_and_preserves_partial_capture(tmp_pat
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
 
-    def save_image(path, _image):
-        Path(path).write_bytes(b"new")
-        return True
-
-    monkeypatch.setattr(cv2, "imwrite", save_image)
+    def check_saved_image():
+        image = cv2.imread(str(session / "view-001" / "color.png"))
+        np.testing.assert_array_equal(image, np.zeros((8, 8, 3), dtype=np.uint8))
 
     keys = iter(map(ord, "sq"))
     monkeypatch.setattr(cv2, "waitKey", lambda _delay: next(keys))
     subject.capture_command(config, session, 2)
     assert sorted(path.name for path in subject.enumerate_views(session)) == ["view-001"]
-    assert (session / "view-001" / "color.png").read_bytes() == b"new"
+    check_saved_image()
     archive, = tmp_path.glob("session.backup-*")
     assert (archive / "view-001" / "color.png").read_bytes() == b"old"
     assert (archive / "view-030" / "color.png").read_bytes() == b"old"
@@ -237,7 +235,7 @@ def test_capture_archives_previous_session_and_preserves_partial_capture(tmp_pat
     keys = iter(map(ord, "ss"))
     subject.capture_command(config, session, 2)
     assert sorted(path.name for path in subject.enumerate_views(session)) == ["view-001", "view-002"]
-    assert (session / "view-001" / "color.png").read_bytes() == b"new"
+    check_saved_image()
     assert not (session / "intrinsics.json").exists()
 
     keys = iter(map(ord, "s"))

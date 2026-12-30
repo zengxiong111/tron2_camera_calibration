@@ -61,7 +61,7 @@ sp-vision-wrist --config "$wrist_config" intrinsics
 sp-vision-wrist --config "$wrist_config" extrinsics
 ```
 
-腕部 `probe` 可在无棋盘时检查彩色图像与关节状态是否同步。采集时保持棋盘固定，改变头部或所选腕部的姿态，停稳后按 `s` 保存。腕部至少绕两个不平行的轴改变朝向。`f` 翻转角点顺序，`r` 或空格重拍，`q` 退出。完整采集会替换会话中的旧视图，要追加请用 `--append`。
+腕部 `probe` 可在无棋盘时检查彩色图像与关节状态是否同步。采集时保持棋盘固定，改变头部或所选腕部的姿态，停稳后按 `s` 保存。腕部至少绕两个不平行的轴改变朝向。`f` 翻转角点顺序，`r` 或空格重拍，`q` 退出。默认首次保存时会将原会话备份到同级目录，要追加请用 `--append`。
 
 内参和外参都应显示 `passed: true`。左、右腕输出分别对应 `wrist_roll_L_Link`、`wrist_roll_R_Link`，且各自使用对应分辨率的内参。若指定 `--session`，采集、内参和外参命令使用同一目录，后续验证也显式引用该会话的结果。
 
@@ -135,6 +135,10 @@ python -m pytest -q
 
 在 `sp_vision` 目录中使用 `sp-vision-head --config configs/head_config.json capture --transport ros2-ssh`，或用 `sp-vision-wrist --config configs/wrist_config.json capture`。两条命令都可以加 `--auto` 或 `--append`。使用左腕时改成 `configs/wrist_left_config.json`。指定 `--preview-intrinsics` 可用已有的同尺寸内参辅助棋盘方向判定，后续求解仍根据实际保存数据进行。
 
+默认手动保存。加 `--auto` 后，由操作者改变姿态，程序通过 SSH 只读订阅 ROS 2 数据。头部与腕部均可配置 `capture.host`、`capture.ros_setup`、`capture.ros_domain_id` 和 `capture.ssh_identity_file`。头部话题默认来自 profile。可按 pitch、yaw 顺序设置 `capture.head_joint_names`。配置项 `capture.preview_intrinsics` 相对配置文件解析，命令行参数优先。
+
 自动采集等待关节静止至少 0.6 秒，最大变化为 0.25°。角点和时间同步达标，且相对上一帧的旋转、平移或棋盘像素中心变化达到 8°、4 cm 或 60 px 之一时，连续满足 0.5 秒会保存并响一声。`u` 或 Backspace 可撤销本次最近一次保存。每帧实时落盘。退出后可用 `--append` 补拍，并保留有明显姿态变化的最后 6 张作盲测。
+
+要在自动采满后才替换编号视图，可设置 `capture.replace_on_complete` 为 `true`。中途退出时丢弃本轮暂存帧，原会话不变。采满后旧视图移入备份目录，其他文件保留，需重新求解标定结果。`--append` 始终直接追加。
 
 腕部可用 `extrinsics --fit-joint-offset proximal_roll` 拟合肩滚补偿。三路都通过求解后，用 `sp-vision-export-bundle` 打包与 `sp-vision-recheck` 复验。见[三相机快检](sp_vision/visual_validation.zh-CN.md#三相机快检和打包)。

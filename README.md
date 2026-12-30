@@ -61,9 +61,22 @@ sp-vision-wrist --config "$wrist_config" intrinsics
 sp-vision-wrist --config "$wrist_config" extrinsics
 ```
 
-Wrist `probe` checks image and joint-state synchronization without a checkerboard. Keep the board fixed during capture, vary the head or selected wrist pose, and press `s` after each pose settles. Vary wrist orientation around at least two nonparallel axes. Press `f` to reverse corner order, `r` or Space to reacquire, or `q` to quit. A completed capture replaces the session's old views. Use `--append` to add views.
+Wrist `probe` checks image and joint-state synchronization without a checkerboard. Keep the board fixed during capture, vary the head or selected wrist pose, and press `s` after each pose settles. Vary wrist orientation around at least two nonparallel axes. Press `f` to reverse corner order, `r` or Space to reacquire, or `q` to quit. By default, the first save archives the old session in a sibling backup directory. Use `--append` to add views.
 
 Check that both fits report `passed: true`. Left and right wrist results use `wrist_roll_L_Link` and `wrist_roll_R_Link` respectively, with intrinsics matched to the camera's image resolution. If you set `--session`, use the same directory for capture, intrinsics and extrinsics, then pass that session's result paths to the validation commands.
+
+### Optional automatic capture
+
+Add `--auto` to either capture command to save distinct, settled views as you reposition the camera. The operator controls the robot. Both cameras use read-only ROS 2 over SSH in this mode. Manual capture remains the default.
+
+```bash
+sp-vision-head --config configs/head_config.json capture --auto --count 40
+sp-vision-wrist --config "$wrist_config" capture --auto --count 40
+```
+
+Use the wrist SSH settings for the head as well. Check `capture.host` (default `guest@10.192.1.4`), `capture.ros_setup`, `capture.ros_domain_id` and the optional `capture.ssh_identity_file`. The head reads topics from its profile. Set `capture.head_joint_names` in pitch, yaw order if the ROS 2 names differ. An optional `capture.preview_intrinsics` path supplies matching intrinsics for checkerboard orientation.
+
+Hold each pose still. Automatic saving requires synchronized feedback, an accepted checkerboard and 0.6 s of joint motion within 0.25°. After the first save, change the camera pose by at least 8° or 4 cm, or move the board center by 60 pixels in the image. The conditions must hold for 0.5 s. Press `f` to review reversed corners, `s` to save, `r` to resume or `u` to undo the last save from this run. By default each save takes effect immediately. Set `capture.replace_on_complete` to `true` to replace only numbered views after a full automatic run. Quitting early then discards the staged views and leaves the old session intact. With `--append`, each new view is kept immediately in either mode. The CLI option `--preview-intrinsics` overrides the configured path. Use the same fitting and validation commands as above.
 
 ## Choose a validation method
 
