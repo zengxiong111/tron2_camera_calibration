@@ -667,6 +667,54 @@ def test_dual_board_live_capture_closes_three_read_only_streams(fake_dual_board_
     assert report["capture"]["wrist"]["state_skew_ms"] == 2
 
 
+def test_dual_marker_board_check_uses_each_cameras_visible_corners(
+        calibration_files, synthetic_dual_board, tmp_path, monkeypatch):
+    cal = overlay.Calibration(calibration_files, CONFIG)
+    geometry, _, head, wrist, _ = synthetic_dual_board
+    cal.k, cal.distortion = geometry.k, geometry.distortion
+    cal.wrist_k, cal.wrist_distortion = geometry.wrist_k, geometry.wrist_distortion
+    cal.camera_poses = lambda joints: (wrist, head)
+    board_config = {"board": overlay.common.marker_board.lab_board(60, 12)}
+    objects = overlay.common.board_points(board_config)
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_50)
+    origin = np.float32([[-.5, -.5], [159.5, -.5], [159.5, 159.5], [-.5, 159.5]])
+    base_board = np.eye(4)
+    base_board[:3, 3] = [-.10, -.10, .45]
+    base_board[:3, :3] = Rotation.from_euler("xyz", [.15, -.20, .08]).as_matrix()
+    images = {}
+    expected_ids = {"head": [36, 37, 40, 41, 44, 45], "wrist": [38, 39, 42, 43, 46, 47]}
+    for name, pose, camera in (("head", head, cal.k), ("wrist", wrist, cal.wrist_k)):
+        camera_board = overlay.common.invert(pose) @ base_board
+        pixels = cv2.projectPoints(objects, cv2.Rodrigues(camera_board[:3, :3])[0],
+                                  camera_board[:3, 3], camera, np.zeros(5))[0].reshape(-1, 2)
+        image = np.full((480, 640), 255, np.uint8)
+        for marker_id in expected_ids[name]:
+            row, column = divmod(marker_id - 36, 4)
+            top_left = 16 * row + 2 * column
+            corners = pixels[[top_left, top_left + 1, top_left + 9, top_left + 8]]
+            marker = cv2.aruco.generateImageMarker(dictionary, marker_id, 160)
+            homography = cv2.getPerspectiveTransform(origin, corners)
+            warped = cv2.warpPerspective(marker, homography, (640, 480), borderValue=255)
+            image = np.minimum(image, warped)
+        images[name] = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+
+    async def capture(*_args):
+        return images, {name: {"joints": {}} for name in images}
+
+    monkeypatch.setattr(overlay, "capture_board_samples", capture)
+    args = SimpleNamespace(capture=None, output=tmp_path, board="lab-aruco",
+                           marker_size_mm=60., marker_gap_mm=12., flip_head=False,
+                           flip_wrist=False, confirm_corner_order=False)
+    assert asyncio.run(overlay.board_check(cal, args))
+    report = json.loads((tmp_path / "board-check.json").read_text())
+    assert report["corner_order_confirmed"] and not report["accuracy_verified"]
+    for name, ids in expected_ids.items():
+        assert report["detection"][name]["marker_ids"] == ids
+        projection = report["cross_projection"][name]
+        assert len(projection["observed_uv"]) == len(projection["predicted_uv"]) == 24
+        assert projection["rms_px"] < 1
+
+
 def test_dual_board_replay_is_offline_and_confirms_only_explicit_corner_ids(fake_dual_board_bridge, tmp_path, monkeypatch):
     import websockets
     cal, args, opened, closed = fake_dual_board_bridge
@@ -723,8 +771,12 @@ def test_dual_board_missing_detection_keeps_images_without_claiming_measurement(
     assert (args.output / "head-color.png").is_file() and (args.output / "wrist-color.png").is_file()
 
 
+@pytest.mark.parametrize("head_sync", [
+    {"color_timestamp_ms": 1000, "joint_timestamp_ms": 1002},
+    {"color_timestamp_ns": 1_000_000_000, "joint_timestamp_ns": 1_002_000_000},
+])
 def test_separately_saved_views_can_be_reviewed_and_validated_offline(
-        fake_dual_board_bridge, synthetic_dual_board, tmp_path, monkeypatch):
+        fake_dual_board_bridge, synthetic_dual_board, tmp_path, monkeypatch, head_sync):
     cal, args, opened, _closed = fake_dual_board_bridge
     _, _, head, wrist, _ = synthetic_dual_board
     _, saved = overlay.mock_capture(cal)
@@ -732,7 +784,7 @@ def test_separately_saved_views_can_be_reviewed_and_validated_offline(
     monkeypatch.setattr(overlay.wrist, "mount_matrix", lambda *a: wrist @ overlay.common.invert(cal.wrist_mount))
     head_view = tmp_path / "head-view"
     wrist_view = tmp_path / "wrist-view"
-    head_frame = {"head_q2": [0., 0.], "sensor_sync": {"color_timestamp_ms": 1000, "joint_timestamp_ms": 1002}}
+    head_frame = {"head_q2": [0., 0.], "sensor_sync": head_sync}
     arm = overlay.wrist.arm_state(cal.config, saved["joints"])
     wrist_frame = {"arm_q14": arm, "camera_frame_id": overlay.wrist.camera_frame_id(cal.config),
                    "sensor_sync": {"image_stamp_ns": 2000000000, "joint_stamp_ns": 2002000000,

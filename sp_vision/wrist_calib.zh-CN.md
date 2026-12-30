@@ -54,12 +54,14 @@ calibrate probe --output "$fit/state-probe.json"
 保持完整棋盘固定，通过现场已有控制界面改变所选手臂的姿态。让棋盘覆盖画面不同区域，并改变距离和倾角。腕部至少绕两个不平行的轴改变朝向，默认需要至少 20° 的姿态跨度。采集期间保持图像分辨率和缩放一致。
 
 ```bash
-calibrate capture --session "$fit" --count 40
+calibrate capture --auto --session "$fit" --count 40
 calibrate intrinsics --session "$fit" --output "$intrinsics"
 calibrate extrinsics --session "$fit" --intrinsics "$intrinsics" --output "$extrinsics"
 ```
 
-`s` 保存，`f` 翻转角点顺序，`r` 或空格重拍，`q` 或 Esc 退出。每次停稳后再保存，检查 `view-*/corners.png` 的 `(0,0)` 是否始终对应同一实体角点。完整重采会替换本会话旧视图，要添加视角请用 `--append`，然后重新求解。
+`--auto` 在静止、角点和姿态变化达标后自动保存。也可按 `s` 保存，按 `f` 覆写自动角点顺序，按 `r` 或空格重拍，按 `u` 或 Backspace 撤销，按 `q` 或 Esc 退出。已保存帧会保留。保持棋盘固定，在同一会话补拍时用 `--append`。非 `--append` 的首次成功保存会把旧会话保存在旁边的备份目录。
+
+如需估计该侧的肩滚运动学补偿，在 `extrinsics` 命令后加 `--fit-joint-offset proximal_roll`。补偿只用训练视角求解，保存的 `joint_compensation` 在 FK 中对实测角加一次。全部独立留出视角仍须通过。
 
 确认两份结果都显示 `passed: true`。内参查看 `rms_px` 和径向畸变的最小导数。外参查看 `training`、`holdout`、`outliers` 和 `calibrated_from_nominal`。结果种类为 `sp_vision_left_wrist_extrinsics` 或 `sp_vision_right_wrist_extrinsics`，`T_wrist_roll_camera` 将该相机坐标转换到同侧 roll 连杆。用于基座坐标时，与图像同步的该侧连杆位姿相乘。
 

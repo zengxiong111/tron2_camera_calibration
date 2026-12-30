@@ -23,7 +23,7 @@ source .venv/bin/activate
 |---|---|
 | [头部相机](sp_vision/head_calib.zh-CN.md) | 配置 ROS 1 或 WebSocket、采集头姿、求内外参 |
 | [左腕和右腕相机](sp_vision/wrist_calib.zh-CN.md) | 选侧、检查图像和关节映射、采集与求解 |
-| [双相机视觉验证](sp_vision/visual_validation.zh-CN.md) | 用头部和所选腕部的棋盘图量化相对误差，可选实时投影叠加 |
+| [双相机视觉验证](sp_vision/visual_validation.zh-CN.md) | 用头部和所选腕部的标定板图像量化相对误差，可选实时投影叠加 |
 | [独立触点验证](sp_vision/touch_validation.zh-CN.md) | 标定触针 TCP、拍照选点、逐点实触、查看报告 |
 
 ## 准备配置
@@ -65,6 +65,37 @@ sp-vision-wrist --config "$wrist_config" extrinsics
 
 内参和外参都应显示 `passed: true`。左、右腕输出分别对应 `wrist_roll_L_Link`、`wrist_roll_R_Link`，且各自使用对应分辨率的内参。若指定 `--session`，采集、内参和外参命令使用同一目录，后续验证也显式引用该会话的结果。
 
+## 使用实验室 ArUco 板
+
+这块板使用 `DICT_6X6_50`，默认方向为 4 列 × 3 行，ID 从 36 到 47，从左向右逐行排列。如果板上看到 3 列 × 4 行、左上角是 ID 39，顺时针转 90° 就是默认方向。板坐标原点在 ID 36 黑框的左上角，X 向右，Y 向下。采集时可把板固定在其他朝向，检测器按标签 ID 和方向建立对应关系。
+
+`--board lab-aruco` 使用这块板的实测尺寸，黑框外边长为 **38 mm**，相邻黑框净间距为 **8 mm**。如需覆盖尺寸，可传 `--marker-size-mm` 和 `--marker-gap-mm`，单位均为毫米。采集时保持板固定，让板覆盖图像不同区域，并改变拍摄角度。画面里至少要有 3 个完整标签，并通过覆盖率和边距检查。
+
+激活 `.venv` 后在 `sp_vision/` 下运行。使用独立会话保存新数据。
+
+```bash
+board_args=(--board lab-aruco)
+
+head_session=data/head_lab_aruco
+python calibration.py --config configs/head_config.json capture --session "$head_session" "${board_args[@]}"
+python calibration.py --config configs/head_config.json intrinsics --session "$head_session" --output "$head_session/head_intrinsics.json" "${board_args[@]}"
+python calibration.py --config configs/head_config.json extrinsics --session "$head_session" --intrinsics "$head_session/head_intrinsics.json" --output "$head_session/head_extrinsics.json" "${board_args[@]}"
+
+wrist_config=configs/wrist_left_config.json
+wrist_session=data/left_wrist_lab_aruco
+python calibration_wrist.py --config "$wrist_config" capture --session "$wrist_session" "${board_args[@]}"
+python calibration_wrist.py --config "$wrist_config" intrinsics --session "$wrist_session" "${board_args[@]}"
+python calibration_wrist.py --config "$wrist_config" extrinsics --session "$wrist_session" "${board_args[@]}"
+```
+
+用右腕时，改用 `configs/wrist_config.json` 并选择右腕会话目录。如果头部使用本地 ROS 2 SSH 采集脚本，头部采集命令可换成下方命令，之后使用同一会话求解。
+
+```bash
+python capture_head_ros2.py --config configs/head_config.json --session "$head_session" "${board_args[@]}"
+```
+
+双相机视觉验证的 `board-check` 也接受这组板参数。触点验证选点使用棋盘格。
+
 ## 选择一种验证方式
 
 | 方式 | 需要 | 判定依据 |
@@ -99,3 +130,11 @@ python -m pytest -q
 [MIT 许可证](LICENSE)，保留 Jerry Lo 的原始版权声明。感谢 [AcSg999](https://github.com/AcSg999)、[Shukashuki](https://github.com/Shukashuki)、[peasgo](https://github.com/peasgo) 和 [Wangbaiyue007](https://github.com/Wangbaiyue007)。
 
 来源：标定工具与运动学快照引入自 [tron2_deployment_on_dc](https://github.com/AcSg999/tron2_deployment_on_dc) 的 `sp_vision/`（`dbd6c2f2d0718f38c86fac34dc86788ad43c60b5`）；桥接适配器源于 [dexpipe](https://github.com/Shukashuki/dexpipe) 的 `hardware/tron2_rgbd.py`（`1e4a810de477bda7f621db553ecd496bb0884f2f`）；只读控制器适配器参考 [tron2_env](https://github.com/limxdynamics/tron2_env)（`03e39d3f7d66dcb096b41f03612fdab2f8c10ea5`）。
+
+## ROS 2 实时采集
+
+在 `sp_vision` 目录中使用 `sp-vision-head --config configs/head_config.json capture --transport ros2-ssh`，或用 `sp-vision-wrist --config configs/wrist_config.json capture`。两条命令都可以加 `--auto` 或 `--append`。使用左腕时改成 `configs/wrist_left_config.json`。指定 `--preview-intrinsics` 可用已有的同尺寸内参辅助棋盘方向判定，后续求解仍根据实际保存数据进行。
+
+自动采集等待关节静止至少 0.6 秒，最大变化为 0.25°。角点和时间同步达标，且相对上一帧的旋转、平移或棋盘像素中心变化达到 8°、4 cm 或 60 px 之一时，连续满足 0.5 秒会保存并响一声。`u` 或 Backspace 可撤销本次最近一次保存。每帧实时落盘。退出后可用 `--append` 补拍，并保留有明显姿态变化的最后 6 张作盲测。
+
+腕部可用 `extrinsics --fit-joint-offset proximal_roll` 拟合肩滚补偿。三路都通过求解后，用 `sp-vision-export-bundle` 打包与 `sp-vision-recheck` 复验。见[三相机快检](sp_vision/visual_validation.zh-CN.md#三相机快检和打包)。

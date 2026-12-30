@@ -7,6 +7,9 @@ import subprocess
 import sys
 import os
 
+os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
+
 import cv2
 import numpy as np
 
